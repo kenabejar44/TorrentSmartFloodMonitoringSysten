@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.helpers;
 
 import android.util.Log;
 
@@ -18,39 +18,42 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
 /**
- * Implements the AI Logic layer using the Firebase AI Logic SDK.
- * Architecture: App -> Firebase AI Logic SDK -> Gemini Developer API (No-Cost Backend)
- * This version uses Gemini 3 Flash to avoid retirement errors in the current project timeline.
+ * Implements the Contextual AI Logic layer using the Firebase AI Logic SDK with Google AI Free Tier.
+ * Architecture: App -> Firebase AI Logic SDK -> Gemini Developer API (No-Cost Backend).
+ *
+ * Provides Gemini-powered contextual safety recommendations and natural language explanations.
+ * Falls back to deterministic rule-based advice when Gemini API is unavailable or device is offline.
  */
 public class FirebaseAIHelper {
     private static final String TAG = "FirebaseAIHelper";
-    
-    // The API Key is now managed by Firebase AI Logic using your project's configuration.
-    // Hardcoded keys are no longer required in source code.
-    
+
     private final GenerativeModelFutures model;
     private final Executor executor = Executors.newSingleThreadExecutor();
 
     public FirebaseAIHelper() {
         GenerativeModelFutures tempModel = null;
         try {
-            // Initialize Firebase AI Logic with the Google AI (no-cost) backend
-            // This uses the Gemini Developer API through Firebase.
             GenerationConfig config = new GenerationConfig.Builder()
                     .setResponseMimeType("application/json")
                     .build();
 
-            // Using gemini-2.0-flash with fallback to gemini-1.5-flash for maximum reliability
             GenerativeModel ai = null;
-            try {
-                ai = FirebaseAI.getInstance(GenerativeBackend.googleAI())
-                        .generativeModel("gemini-2.0-flash", config);
-            } catch (Throwable t1) {
+            String[] supportedModels = new String[] {
+                    "gemini-2.5-flash",
+                    "gemini-1.5-flash-latest",
+                    "gemini-2.0-flash-lite"
+            };
+
+            for (String modelName : supportedModels) {
                 try {
                     ai = FirebaseAI.getInstance(GenerativeBackend.googleAI())
-                            .generativeModel("gemini-1.5-flash", config);
-                } catch (Throwable t2) {
-                    Log.e(TAG, "Fallback AI model init failed: " + t2.getMessage());
+                            .generativeModel(modelName, config);
+                    if (ai != null) {
+                        Log.d(TAG, "Successfully initialized AI model: " + modelName);
+                        break;
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Model candidate " + modelName + " unavailable: " + t.getMessage());
                 }
             }
 
@@ -75,15 +78,14 @@ public class FirebaseAIHelper {
 
     public void generateSafetyAdvice(String condition, double temp, double humidity, double windSpeed, double rainProb, double waterLevel, String location, String forecastData, AICallback callback) {
         if (model == null) {
-            callback.onError(new Exception("AI Model not initialized"));
+            callback.onError(new Exception("AI Model not initialized or unavailable on free tier"));
             return;
         }
         double heatIndex = WeatherHelper.calculateHeatIndex(temp, humidity);
         String hiCategory = WeatherHelper.getHeatIndexCategory(heatIndex);
 
-        // Ensure we explicitly mention the city to prevent AI hallucinations, focusing on Muntinlupa generally
         String cityContext = location;
-        if (location.toLowerCase().contains("muntinlupa") || location.toLowerCase().contains("putatan") || location.toLowerCase().contains("alabang") || location.toLowerCase().contains("bayanan") || location.toLowerCase().contains("buli") || location.toLowerCase().contains("cupang") || location.toLowerCase().contains("poblacion") || location.toLowerCase().contains("sucat") || location.toLowerCase().contains("tunasan") || location.toLowerCase().contains("ayala alabang")) {
+        if (location != null && (location.toLowerCase().contains("muntinlupa") || location.toLowerCase().contains("putatan") || location.toLowerCase().contains("alabang") || location.toLowerCase().contains("bayanan") || location.toLowerCase().contains("buli") || location.toLowerCase().contains("cupang") || location.toLowerCase().contains("poblacion") || location.toLowerCase().contains("sucat") || location.toLowerCase().contains("tunasan") || location.toLowerCase().contains("ayala alabang"))) {
             cityContext = "Muntinlupa City";
         }
 
@@ -113,16 +115,14 @@ public class FirebaseAIHelper {
                 @Override
                 public void onSuccess(GenerateContentResponse result) {
                     if (result == null) {
-                        callback.onError(new Exception("Null response from AI"));
+                        callback.onError(new Exception("Null response from AI model"));
                         return;
                     }
                     String text = result.getText();
-                    if (text != null) {
-                        // Pre-clean the AI response for the parser
+                    if (text != null && !text.trim().isEmpty()) {
                         String rawText = text.trim();
                         String finalResult = rawText;
                         
-                        // Use regex to extract JSON if it's wrapped in markdown code blocks
                         try {
                             java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("(?s)```(?:json)?\\s*(.*?)\\s*```");
                             java.util.regex.Matcher matcher = pattern.matcher(rawText);
@@ -137,31 +137,30 @@ public class FirebaseAIHelper {
                         }
                         callback.onSuccess(stripEmojis(finalResult));
                     } else {
-                        callback.onError(new Exception("Empty response from AI"));
+                        callback.onError(new Exception("Empty response from AI model"));
                     }
                 }
 
                 @Override
                 public void onFailure(Throwable t) {
-                    Log.e(TAG, "AI Error: " + t.getMessage(), t);
+                    Log.e(TAG, "AI Request Error (Quota or API issue): " + t.getMessage(), t);
                     callback.onError(t);
                 }
             }, executor);
         } catch (Throwable t) {
-            Log.e(TAG, "Exception calling generateContent: " + t.getMessage(), t);
+            Log.e(TAG, "Exception invoking generateContent: " + t.getMessage(), t);
             callback.onError(t);
         }
     }
 
     public void generateAnalyticsInsight(String stationName, double currentLevel, double pastLevel, AICallback callback) {
         if (model == null) {
-            callback.onError(new Exception("AI Model not initialized"));
+            callback.onError(new Exception("AI Model not initialized or unavailable on free tier"));
             return;
         }
         String trend = currentLevel > pastLevel ? "increasing" : (currentLevel < pastLevel ? "decreasing" : "stable");
         double diff = Math.abs(currentLevel - pastLevel);
 
-        // Explicitly mention Muntinlupa generally
         String locationContext = "Muntinlupa City (Station: " + stationName + ")";
 
         String prompt = String.format(Locale.getDefault(),
@@ -188,11 +187,11 @@ public class FirebaseAIHelper {
                 @Override
                 public void onSuccess(GenerateContentResponse result) {
                     if (result == null) {
-                        callback.onError(new Exception("Null response from AI"));
+                        callback.onError(new Exception("Null response from AI model"));
                         return;
                     }
                     String text = result.getText();
-                    if (text != null) {
+                    if (text != null && !text.trim().isEmpty()) {
                         String rawText = text.trim();
                         String finalResult = rawText;
                         try {
@@ -207,12 +206,13 @@ public class FirebaseAIHelper {
                         }
                         callback.onSuccess(stripEmojis(finalResult));
                     } else {
-                        callback.onError(new Exception("Empty response from AI"));
+                        callback.onError(new Exception("Empty response from AI model"));
                     }
                 }
 
                 @Override
                 public void onFailure(Throwable t) {
+                    Log.e(TAG, "AI Analytics Error: " + t.getMessage(), t);
                     callback.onError(t);
                 }
             }, executor);

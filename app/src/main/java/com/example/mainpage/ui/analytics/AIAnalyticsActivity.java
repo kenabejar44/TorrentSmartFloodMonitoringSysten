@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.ui.analytics;
 
 import android.content.Intent;
 import android.os.Build;
@@ -13,17 +13,32 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import com.example.mainpage.R;
+import com.example.mainpage.helpers.FirebaseAIHelper;
+import com.example.mainpage.data.StationFeed;
+import com.example.mainpage.helpers.FloodStatusHelper;
+import com.example.mainpage.helpers.SafeAreaHelper;
+import com.example.mainpage.services.FloodMonitorService;
+import com.example.mainpage.ui.views.WaterLevelChartView;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.firebase.database.DataSnapshot;
-import com.google.firebase.database.DatabaseError;
 import com.google.firebase.database.DatabaseReference;
 import com.google.firebase.database.FirebaseDatabase;
-import com.google.firebase.database.ValueEventListener;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-
+/**
+ * AI Flood Analytics Activity.
+ * Architecture:
+ * 1. Deterministic Mathematical Forecasting: Uses Least-Squares Linear Regression over recent
+ *    time series data to project water level trends for +10m, +20m, and +30m.
+ * 2. Contextual AI Safety Advisories: Uses Firebase AI SDK (Gemini Free Tier) to generate natural
+ *    language safety explanations, with rule-based fallback when offline.
+ *
+ * Implements strict offline station handling (neutral gray badges, no misleading SAFE claims)
+ * and consistent status threshold classification (SAFE <=50cm, WARNING 50.1-70cm, DANGER >70cm).
+ */
 public class AIAnalyticsActivity extends AppCompatActivity {
 
     private static final String TAG = "AI_ANALYTICS";
@@ -59,14 +74,20 @@ public class AIAnalyticsActivity extends AppCompatActivity {
 
     // Database & State
     private DatabaseReference databaseRef;
-    private DatabaseReference activeCurrentRef;
-    private DatabaseReference activeHistoryRef;
-    private ValueEventListener currentListener;
-    private ValueEventListener historyListener;
+    private StationFeed currentFeed;
+    private StationFeed historyFeed;
+    private java.util.Map<String, DataSnapshot> historyByStation = java.util.Collections.emptyMap();
+    private StationFeed.Reading liveReading;
+    private String requestedAdviceStation;
+    private double requestedAdviceLevel = Double.NaN;
+    private double requestedAdvicePastLevel = Double.NaN;
+    private String contextualAdvice;
+    private int adviceRequest;
 
     private String stationId = "ST001";
     private double currentWaterLevel = -1.0;
     private boolean hasValidCurrentReading = false;
+    private FirebaseAIHelper aiHelper;
 
     // Historical readings container
     private static class ReadingPoint {
@@ -91,6 +112,12 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             FloodStatusHelper.saveSelectedStation(this, stationId, FloodStatusHelper.getStationDisplayName(stationId));
         } else {
             stationId = FloodStatusHelper.getSavedStationId(this);
+        }
+
+        try {
+            aiHelper = new FirebaseAIHelper();
+        } catch (Throwable t) {
+            Log.e(TAG, "AI Helper init note: " + t.getMessage());
         }
 
         initViews();
@@ -206,129 +233,47 @@ public class AIAnalyticsActivity extends AppCompatActivity {
     }
 
     private void detachListeners() {
-        if (currentListener != null && activeCurrentRef != null) {
-            activeCurrentRef.removeEventListener(currentListener);
-        }
-        if (historyListener != null && activeHistoryRef != null) {
-            activeHistoryRef.removeEventListener(historyListener);
-        }
+        if (currentFeed != null) currentFeed.close();
+        if (historyFeed != null) historyFeed.close();
     }
 
     private void loadAnalyticsData() {
         showLoading(true);
         detachListeners();
-
-        boolean isCityWide = "MUN_ALL".equals(stationId);
-
-        // 1. Setup Current Reading Listener
-        currentListener = new ValueEventListener() {
-            @Override
-            public void onDataChange(@NonNull DataSnapshot snapshot) {
-                if (isFinishing() || isDestroyed()) return;
-
-                currentWaterLevel = -1.0;
-                hasValidCurrentReading = false;
-
-                if (snapshot.exists()) {
-                    try {
-                        if (isCityWide) {
-                            double maxLvl = -1.0;
-                            for (DataSnapshot stationSnap : snapshot.getChildren()) {
-                                DataSnapshot currentSnap = stationSnap.child("Current");
-                                Object rawValue = FloodStatusHelper.getWaterLevelValueFromSnapshot(currentSnap);
-                                if (rawValue != null && FloodStatusHelper.isValidWaterLevelReading(rawValue)) {
-                                    double lvl = FloodStatusHelper.parseWaterLevel(rawValue);
-                                    if (lvl > maxLvl) maxLvl = lvl;
-                                    hasValidCurrentReading = true;
-                                }
-                            }
-                            if (hasValidCurrentReading) currentWaterLevel = maxLvl;
-                        } else {
-                            Object rawValue = FloodStatusHelper.getWaterLevelValueFromSnapshot(snapshot);
-                            if (rawValue != null && FloodStatusHelper.isValidWaterLevelReading(rawValue)) {
-                                currentWaterLevel = FloodStatusHelper.parseWaterLevel(rawValue);
-                                hasValidCurrentReading = true;
-                            }
-                        }
-                    } catch (Exception e) {
-                        Log.e(TAG, "Error parsing current level: " + e.getMessage());
-                    }
-                }
-
-                // Fetch historical records to complete trend & forecasting analysis
-                fetchHistoryData();
-            }
-
-            @Override
-            public void onCancelled(@NonNull DatabaseError error) {
-                if (isFinishing() || isDestroyed()) return;
-                Log.e(TAG, "Database error: " + error.getMessage());
-                showError("Unable to retrieve live sensor reading.\nPlease check database connection.");
-            }
-        };
-
-        if (isCityWide) {
-            activeCurrentRef = databaseRef.child("FloodMonitoringSystem").child("Stations");
-        } else {
-            activeCurrentRef = databaseRef.child("FloodMonitoringSystem").child("Stations").child(stationId).child("Current");
-        }
-        activeCurrentRef.addValueEventListener(currentListener);
+        historyByStation = java.util.Collections.emptyMap();
+        liveReading = null;
+        currentFeed = StationFeed.current(databaseRef, stationId, reading -> {
+            if (isFinishing() || isDestroyed()) return;
+            liveReading = reading;
+            refreshAnalytics();
+        });
+        historyFeed = StationFeed.history(databaseRef, stationId, history -> {
+            if (isFinishing() || isDestroyed()) return;
+            historyByStation = history;
+            refreshAnalytics();
+        });
     }
 
-    private void fetchHistoryData() {
-        boolean isCityWide = "MUN_ALL".equals(stationId);
-
-        if (isCityWide) {
-            activeHistoryRef = databaseRef.child("FloodMonitoringSystem").child("Stations");
+    private void refreshAnalytics() {
+        hasValidCurrentReading = liveReading != null;
+        currentWaterLevel = hasValidCurrentReading ? liveReading.level : -1.0;
+        historicalReadings.clear();
+        if (hasValidCurrentReading) {
+            DataSnapshot history = historyByStation.get(liveReading.stationId);
+            if (history != null) {
+                for (DataSnapshot point : history.getChildren()) addSnapshotToHistoricalReadings(point);
+            }
+            historicalReadings.add(new ReadingPoint(liveReading.timestamp, liveReading.level));
         } else {
-            activeHistoryRef = databaseRef.child("FloodMonitoringSystem").child("Stations").child(stationId).child("History");
+            requestedAdviceStation = null;
+            contextualAdvice = null;
+            DataSnapshot history = historyByStation.get(stationId);
+            if (history != null) {
+                for (DataSnapshot point : history.getChildren()) addSnapshotToHistoricalReadings(point);
+            }
         }
-
-        historyListener = new ValueEventListener() {
-            @Override
-            public void onDataChange(@NonNull DataSnapshot snapshot) {
-                if (isFinishing() || isDestroyed()) return;
-
-                historicalReadings.clear();
-
-                if (snapshot.exists()) {
-                    if (isCityWide) {
-                        for (DataSnapshot stSnap : snapshot.getChildren()) {
-                            DataSnapshot histSnap = stSnap.child("History");
-                            for (DataSnapshot data : histSnap.getChildren()) {
-                                addSnapshotToHistoricalReadings(data);
-                            }
-                        }
-                    } else {
-                        for (DataSnapshot data : snapshot.getChildren()) {
-                            addSnapshotToHistoricalReadings(data);
-                        }
-                    }
-                }
-
-                // Append current reading if available and newer
-                if (hasValidCurrentReading) {
-                    long now = System.currentTimeMillis();
-                    if (historicalReadings.isEmpty() || historicalReadings.get(historicalReadings.size() - 1).timestampMs < now - 5000) {
-                        historicalReadings.add(new ReadingPoint(now, currentWaterLevel));
-                    }
-                }
-
-                // Sort readings chronologically by timestamp
-                historicalReadings.sort((a, b) -> Long.compare(a.timestampMs, b.timestampMs));
-
-                // Process Analysis & Mathematical Forecasting
-                performAnalyticsAndForecasting();
-            }
-
-            @Override
-            public void onCancelled(@NonNull DatabaseError error) {
-                if (isFinishing() || isDestroyed()) return;
-                performAnalyticsAndForecasting(); // Proceed with current reading if history fetch fails
-            }
-        };
-
-        activeHistoryRef.addListenerForSingleValueEvent(historyListener);
+        historicalReadings.sort((a, b) -> Long.compare(a.timestampMs, b.timestampMs));
+        performAnalyticsAndForecasting();
     }
 
     private void addSnapshotToHistoricalReadings(DataSnapshot data) {
@@ -339,25 +284,25 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             double lvl = FloodStatusHelper.parseWaterLevel(val);
             long ts = FloodStatusHelper.parseTimestampToMillis(tsObj);
             long now = System.currentTimeMillis();
-            // Reject missing (ts<=0), invalid, or future (> now + 1 min) timestamps
             if (ts > 0 && ts <= now + 60000L) {
                 historicalReadings.add(new ReadingPoint(ts, lvl));
             }
         }
     }
 
-
     private void performAnalyticsAndForecasting() {
-        if (!hasValidCurrentReading && historicalReadings.isEmpty()) {
-            showError("No valid sensor data available for station " + FloodStatusHelper.getStationDisplayName(stationId) + ".");
-            return;
-        }
 
         showLoading(false);
 
-        double levelToDisplay = hasValidCurrentReading ? currentWaterLevel : historicalReadings.get(historicalReadings.size() - 1).levelCm;
+        // Handle Offline Station where live current sensor is disconnected
+        if (!hasValidCurrentReading) {
+            showOfflineDataState();
+            return;
+        }
 
-        // 1. Current Risk Classification
+        double levelToDisplay = currentWaterLevel;
+
+        // 1. Current Risk Classification (Deterministic using FloodStatusHelper)
         String currentRiskStatus = FloodStatusHelper.getStatus(levelToDisplay);
         int currentStatusColor = FloodStatusHelper.getStatusColor(this, levelToDisplay);
 
@@ -370,7 +315,11 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             txtCurrentWaterLevelDisplay.setTextColor(currentStatusColor);
         }
         if (txtAssessmentTitle != null) {
-            txtAssessmentTitle.setText(String.format("%s Condition Classification", currentRiskStatus));
+            String title = currentRiskStatus + " Condition Classification";
+            if (StationFeed.ALL_LOCATIONS.equals(stationId)) {
+                title += " · Highest: " + FloodStatusHelper.getStationDisplayName(liveReading.stationId);
+            }
+            txtAssessmentTitle.setText(title);
         }
         if (txtAssessmentExplanation != null) {
             txtAssessmentExplanation.setText(FloodStatusHelper.getStatusDescription(levelToDisplay));
@@ -381,7 +330,6 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         long oneHourAgo = now - 3600000L;
         double level1HourAgo = -1.0;
 
-        // Find closest reading near 1 hour ago
         for (int i = historicalReadings.size() - 1; i >= 0; i--) {
             ReadingPoint pt = historicalReadings.get(i);
             if (pt.timestampMs <= oneHourAgo) {
@@ -390,10 +338,10 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             }
         }
         if (level1HourAgo < 0 && historicalReadings.size() > 1) {
-            level1HourAgo = historicalReadings.get(0).levelCm; // Fallback to oldest available reading
+            level1HourAgo = historicalReadings.get(0).levelCm;
         }
 
-        // Calculate rate of change (m = slope in cm/minute) using Linear Regression over recent window (last 2 hours)
+        // Linear Regression over recent time window
         long analysisCutoff = now - (2 * 3600000L);
         List<ReadingPoint> recentPoints = new ArrayList<>();
         for (ReadingPoint pt : historicalReadings) {
@@ -405,13 +353,13 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             recentPoints = historicalReadings.subList(Math.max(0, historicalReadings.size() - 10), historicalReadings.size());
         }
 
-        double slopePerMinute = 0.0; // cm / min
+        double slopePerMinute = 0.0;
         if (recentPoints.size() >= 2) {
             double sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
-            long refTime = recentPoints.get(recentPoints.size() - 1).timestampMs; // Current time reference
+            long refTime = recentPoints.get(recentPoints.size() - 1).timestampMs;
 
             for (ReadingPoint pt : recentPoints) {
-                double xMins = (pt.timestampMs - refTime) / 60000.0; // Minutes relative to latest reading (<= 0)
+                double xMins = (pt.timestampMs - refTime) / 60000.0;
                 double yLevel = pt.levelCm;
 
                 sumX += xMins;
@@ -424,15 +372,13 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             double denominator = (n * sumXX) - (sumX * sumX);
             if (Math.abs(denominator) > 1e-6) {
                 slopePerMinute = ((n * sumXY) - (sumX * sumY)) / denominator;
-                // Cap slopePerMinute to realistic physical limits (max ±2.0 cm/min = ±120 cm/hr)
                 if (slopePerMinute > 2.0) slopePerMinute = 2.0;
                 if (slopePerMinute < -2.0) slopePerMinute = -2.0;
             }
         }
 
-        double ratePer10Mins = slopePerMinute * 10.0; // cm / 10 min
+        double ratePer10Mins = slopePerMinute * 10.0;
 
-        // Determine Trend direction
         String trendDirection;
         if (ratePer10Mins > 0.5) {
             trendDirection = FloodStatusHelper.TREND_RISING;
@@ -459,7 +405,7 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             txtTrendStatus.setTextColor(trendColor);
         }
 
-        // 3. Mathematical Forecasting (+10m, +20m, +30m Projections)
+        // 3. Mathematical Forecasting (+10m, +20m, +30m Projections via Linear Regression)
         double est10Min = Math.max(0.0, levelToDisplay + (slopePerMinute * 10.0));
         double est20Min = Math.max(0.0, levelToDisplay + (slopePerMinute * 20.0));
         double est30Min = Math.max(0.0, levelToDisplay + (slopePerMinute * 30.0));
@@ -468,7 +414,6 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         String risk20Min = FloodStatusHelper.getStatus(est20Min);
         String risk30Min = FloodStatusHelper.getStatus(est30Min);
 
-        // Determine overall predicted risk classification (max risk over 30 min window)
         String overallPredictedRisk = getHighestRisk(risk10Min, risk20Min, risk30Min);
 
         if (txtEst10MinVal != null) txtEst10MinVal.setText(String.format(Locale.getDefault(), "%.1f cm", est10Min));
@@ -509,14 +454,127 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             txtPredictionExplanation.setText(explanationText);
         }
 
-        // 6. Actionable Safety Recommendation
-        String recommendationText = buildSafetyRecommendation(currentRiskStatus, overallPredictedRisk, trendDirection);
+        // 6. Actionable Safety Recommendation (Gemini AI with Local Fallback)
+        String fallbackRec = buildSafetyRecommendation(currentRiskStatus, overallPredictedRisk, trendDirection);
         if (txtRecommendation != null) {
-            txtRecommendation.setText(recommendationText);
+            txtRecommendation.setText(fallbackRec);
+        }
+        if (imgRecommendationIcon != null) {
+            imgRecommendationIcon.setColorFilter(currentStatusColor);
+        }
+
+        String sourceId = liveReading.stationId;
+        double pastLevel = level1HourAgo;
+        if (sourceId.equals(requestedAdviceStation)
+                && Double.compare(levelToDisplay, requestedAdviceLevel) == 0
+                && Double.compare(pastLevel, requestedAdvicePastLevel) == 0) {
+            if (contextualAdvice != null && txtRecommendation != null) {
+                txtRecommendation.setText(contextualAdvice);
+            }
+            return;
+        }
+        requestedAdviceStation = sourceId;
+        requestedAdviceLevel = levelToDisplay;
+        requestedAdvicePastLevel = pastLevel;
+        contextualAdvice = null;
+        int request = ++adviceRequest;
+        if (aiHelper != null) {
+            aiHelper.generateAnalyticsInsight(FloodStatusHelper.getStationDisplayName(sourceId),
+                    levelToDisplay, pastLevel, new FirebaseAIHelper.AICallback() {
+                @Override
+                public void onSuccess(String result) {
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed() || !hasValidCurrentReading
+                                || request != adviceRequest) return;
+                        try {
+                            if (result != null && result.trim().startsWith("{")) {
+                                org.json.JSONObject json = new org.json.JSONObject(result);
+                                String rec = json.optString("recommendation", "");
+                                if (!rec.isEmpty() && txtRecommendation != null) {
+                                    contextualAdvice = "AI CONTEXTUAL ADVISORY: " + rec;
+                                    txtRecommendation.setText(contextualAdvice);
+                                }
+                            }
+                        } catch (org.json.JSONException ignored) {}
+                    });
+                }
+
+                @Override
+                public void onError(Throwable error) {
+                    // Keep the local recommendation.
+                }
+            });
+        }
+    }
+
+
+    private void showOfflineDataState() {
+        showLoading(false);
+
+        if (txtAssessmentBadge != null) {
+            txtAssessmentBadge.setText("NO DATA");
+            txtAssessmentBadge.setBackgroundResource(R.drawable.bg_badge_nodata);
+        }
+        if (txtCurrentWaterLevelDisplay != null) {
+            txtCurrentWaterLevelDisplay.setText("--.- cm");
+            txtCurrentWaterLevelDisplay.setTextColor(getColor(R.color.text_secondary));
+        }
+        if (txtAssessmentTitle != null) {
+            txtAssessmentTitle.setText("Sensor Disconnected / Offline");
+        }
+        if (txtAssessmentExplanation != null) {
+            txtAssessmentExplanation.setText("No fresh sensor readings are available for " + FloodStatusHelper.getStationDisplayName(stationId) + ".");
+        }
+
+        if (txtCurrentLevelVal != null) txtCurrentLevelVal.setText("N/A");
+        if (txtPastLevelVal != null) txtPastLevelVal.setText("N/A");
+        if (txtRateOfChangeVal != null) txtRateOfChangeVal.setText("N/A");
+        if (txtTrendStatus != null) {
+            txtTrendStatus.setText("OFFLINE");
+            txtTrendStatus.setTextColor(getColor(R.color.text_secondary));
+        }
+
+        if (txtEst10MinVal != null) txtEst10MinVal.setText("N/A");
+        if (txtEst10MinRisk != null) {
+            txtEst10MinRisk.setText("OFFLINE");
+            txtEst10MinRisk.setBackgroundResource(R.drawable.bg_badge_nodata);
+        }
+
+        if (txtEst20MinVal != null) txtEst20MinVal.setText("N/A");
+        if (txtEst20MinRisk != null) {
+            txtEst20MinRisk.setText("OFFLINE");
+            txtEst20MinRisk.setBackgroundResource(R.drawable.bg_badge_nodata);
+        }
+
+        if (txtEst30MinVal != null) txtEst30MinVal.setText("N/A");
+        if (txtEst30MinRisk != null) {
+            txtEst30MinRisk.setText("OFFLINE");
+            txtEst30MinRisk.setBackgroundResource(R.drawable.bg_badge_nodata);
+        }
+
+        if (txtPredictedRiskBadge != null) {
+            txtPredictedRiskBadge.setText("PREDICTED: OFFLINE");
+            txtPredictedRiskBadge.setBackgroundResource(R.drawable.bg_badge_nodata);
+        }
+
+        if (waterLevelChart != null) {
+            List<WaterLevelChartView.ChartPoint> chartPoints = new ArrayList<>();
+            for (ReadingPoint pt : historicalReadings) {
+                chartPoints.add(new WaterLevelChartView.ChartPoint(pt.timestampMs, pt.levelCm));
+            }
+            waterLevelChart.setChartData(chartPoints);
+        }
+
+        if (txtPredictionExplanation != null) {
+            txtPredictionExplanation.setText("Live sensor stream disconnected. Mathematical forecasting suspended until sensor reconnects.");
+        }
+
+        if (txtRecommendation != null) {
+            txtRecommendation.setText("SENSOR DISCONNECTED: Live data unavailable for station " + FloodStatusHelper.getStationDisplayName(stationId) + ". Please check other neighboring stations or official PAGASA advisories.");
         }
 
         if (imgRecommendationIcon != null) {
-            imgRecommendationIcon.setColorFilter(currentStatusColor);
+            imgRecommendationIcon.setColorFilter(getColor(R.color.text_secondary));
         }
     }
 

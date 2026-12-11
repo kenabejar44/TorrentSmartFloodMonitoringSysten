@@ -1,14 +1,27 @@
 #include <ESP8266WiFi.h>
+
+// Create station_secrets.h beside this sketch to supply the deployment credentials.
+#if __has_include("station_secrets.h")
+#include "station_secrets.h"
+#else
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define STATION_PASSWORD "YOUR_STATION_PASSWORD"
+#endif
 #include <Firebase_ESP_Client.h>
 #include <math.h>
 
 #include "addons/TokenHelper.h"
 #include "addons/RTDBHelper.h"
 
-#define WIFI_SSID "WIFI SSID"
-#define WIFI_PASSWORD "WIFI PASSWORD"
+
+
 #define API_KEY "YOUR API KEY"
 #define DATABASE_URL "YOUR DATABASE URL"
+
+// Hardware Station Dedicated Credentials (Spark Plan No-Cost Auth)
+#define STATION_EMAIL "ST001@station.local"
+
 
 FirebaseData fbdo;
 FirebaseAuth auth;
@@ -157,24 +170,13 @@ void setup() {
     Serial.println(WiFi.localIP());
   }
 
-  // FIREBASE CONFIGURATION
+  // FIREBASE CONFIGURATION & STATION AUTHENTICATION
   config.api_key = API_KEY;
   config.database_url = DATABASE_URL;
 
-  // FIREBASE AUTHENTICATION
-  if (Firebase.signUp(
-        &config,
-        &auth,
-        "",
-        ""
-      )) {
-    Serial.println("FIREBASE SIGNUP SUCCESSFUL");
-  } else {
-    Serial.print("FIREBASE SIGNUP FAILED: ");
-    Serial.println(
-      config.signer.signupError.message.c_str()
-    );
-  }
+  // Station Node Specific Auth (Firebase Auth Spark Free Tier)
+  auth.user.email = STATION_EMAIL;
+  auth.user.password = STATION_PASSWORD;
 
   // START FIREBASE
   Firebase.begin(

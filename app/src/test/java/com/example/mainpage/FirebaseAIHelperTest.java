@@ -3,6 +3,8 @@ package com.example.mainpage;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
+import com.example.mainpage.helpers.FirebaseAIHelper;
+
 public class FirebaseAIHelperTest {
 
     @Test

@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.services;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -11,6 +11,10 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 
+import com.example.mainpage.helpers.FloodStatusHelper;
+import com.example.mainpage.helpers.NotificationDeduplicator;
+import com.example.mainpage.ui.dashboard.MainActivity;
+import com.example.mainpage.ui.news.FloodNewsActivity;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;

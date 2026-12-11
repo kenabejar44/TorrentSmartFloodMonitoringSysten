@@ -25,7 +25,7 @@
         android:theme="@style/Theme.Mainpage">
 
         <activity
-            android:name=".SplashActivity"
+            android:name=".ui.splash.SplashActivity"
             android:exported="true"
             android:theme="@style/Theme.Mainpage"
             android:configChanges="uiMode|colorMode|orientation|screenSize">
@@ -36,34 +36,34 @@
         </activity>
 
         <activity
-            android:name=".FloodNewsActivity"
+            android:name=".ui.news.FloodNewsActivity"
             android:label="Flood News"
             android:exported="false"
             android:configChanges="uiMode|colorMode|orientation|screenSize" />
         <activity
-            android:name=".EvacuationActivity"
+            android:name=".ui.evacuation.EvacuationActivity"
             android:label="Evacuation Centers"
             android:exported="false"
             android:configChanges="uiMode|colorMode|orientation|screenSize" />
 
         <activity
-            android:name=".MainActivity"
+            android:name=".ui.dashboard.MainActivity"
             android:exported="true"
             android:configChanges="uiMode|colorMode|orientation|screenSize">
         </activity>
-        <activity android:name=".HotlinesActivity" android:label="Emergency Hotlines" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
-        <activity android:name=".PrecautionActivity" android:label="Safety Precautions" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
-        <activity android:name=".AIAnalyticsActivity" android:label="AI Analytics" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
-        <activity android:name=".HistoryActivity" android:label="History" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
+        <activity android:name=".ui.hotlines.HotlinesActivity" android:label="Emergency Hotlines" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
+        <activity android:name=".ui.precaution.PrecautionActivity" android:label="Safety Precautions" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
+        <activity android:name=".ui.analytics.AIAnalyticsActivity" android:label="AI Analytics" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
+        <activity android:name=".ui.history.HistoryActivity" android:label="History" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />
 
         <service
-            android:name=".FloodMonitorService"
+            android:name=".services.FloodMonitorService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
         <service
-            android:name=".MyFirebaseMessagingService"
+            android:name=".services.MyFirebaseMessagingService"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
@@ -75,7 +75,7 @@
             android:value="flood_alerts_v3" />
 
         <receiver
-            android:name=".BootReceiver"
+            android:name=".services.BootReceiver"
             android:enabled="true"
             android:exported="true">
             <intent-filter>

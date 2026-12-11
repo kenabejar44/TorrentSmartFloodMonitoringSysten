@@ -3,6 +3,8 @@ package com.example.mainpage;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
+import com.example.mainpage.ui.dashboard.MainActivity;
+
 public class SmartAITest {
 
     @Test

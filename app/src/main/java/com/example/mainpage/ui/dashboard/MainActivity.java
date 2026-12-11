@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.ui.dashboard;
 
 import android.Manifest;
 import android.app.NotificationManager;
@@ -34,6 +34,23 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 
+import com.example.mainpage.BuildConfig;
+import com.example.mainpage.R;
+import com.example.mainpage.helpers.FirebaseAIHelper;
+import com.example.mainpage.helpers.FlashlightHelper;
+import com.example.mainpage.data.StationFeed;
+import com.example.mainpage.helpers.FloodStatusHelper;
+import com.example.mainpage.helpers.PagasaWeatherHelper;
+import com.example.mainpage.helpers.SafeAreaHelper;
+import com.example.mainpage.helpers.WeatherHelper;
+import com.example.mainpage.services.FloodMonitorService;
+import com.example.mainpage.ui.analytics.AIAnalyticsActivity;
+import com.example.mainpage.ui.evacuation.EvacuationActivity;
+import com.example.mainpage.ui.history.HistoryActivity;
+import com.example.mainpage.ui.hotlines.HotlinesActivity;
+import com.example.mainpage.ui.news.FloodNewsActivity;
+import com.example.mainpage.ui.precaution.PrecautionActivity;
+
 import com.google.android.gms.location.FusedLocationProviderClient;
 import com.google.android.gms.location.LocationServices;
 import com.google.android.gms.location.Priority;
@@ -59,6 +76,13 @@ import retrofit2.converter.gson.GsonConverterFactory;
 import retrofit2.http.GET;
 import retrofit2.http.Query;
 
+/**
+ * Main Dashboard Activity displaying live water level readings, flood status classification,
+ * animated wave graphic, weather safety advisories, and drawer/bottom navigation.
+ *
+ * Implements strict offline station handling (neutral gray wave, no false SAFE claims)
+ * and supports multi-station "All Locations" citywide monitoring.
+ */
 public class MainActivity extends AppCompatActivity {
 
     private DrawerLayout drawerLayout;
@@ -75,9 +99,12 @@ public class MainActivity extends AppCompatActivity {
     // Firebase
     private FirebaseAuth mAuth;
     private DatabaseReference databaseRef;
-    private DatabaseReference activeWaterLevelRef;
+    private StationFeed currentFeed;
+    private String liveStationId;
+    private int adviceVersion;
+    private ValueEventListener trendListener;
+    private DatabaseReference trendRef;
     private DatabaseReference connectedRef;
-    private ValueEventListener waterLevelListener;
     private ValueEventListener connectedListener;
     private ValueEventListener drawerUserListener;
     private String selectedStationId = "ST001";
@@ -85,10 +112,11 @@ public class MainActivity extends AppCompatActivity {
     private final String DB_URL = "https://finalfirebase-45c72-default-rtdb.firebaseio.com";
     
     private FusedLocationProviderClient fusedLocationClient;
-    private double currentWaterLevel = 0.0;
-    private String currentMunicipality = "Muntinlupa"; // Default
-    private double currentLat = 14.3917, currentLon = 121.0445; // Defaults
-    private String lastStatus = "SAFE"; // Track status changes
+    private double currentWaterLevel = -1.0;
+    private boolean hasValidLiveReading = false;
+    private String currentMunicipality = "Muntinlupa";
+    private double currentLat = 14.3917, currentLon = 121.0445;
+    private String lastStatus = "SAFE";
     private String lastNotifiedStatus = null;
     private MediaPlayer foregroundMediaPlayer;
     private final Handler foregroundSoundHandler = new Handler(Looper.getMainLooper());
@@ -101,22 +129,30 @@ public class MainActivity extends AppCompatActivity {
 
     // Smart AI Logic
     public static class SmartAI {
-        public static String getWeatherAdvice(String condition, double temp, double waterLevel) {
+        public static String getWeatherAdvice(String condition, double temp, double waterLevel, boolean isValidReading) {
+            if (!isValidReading || waterLevel < 0) {
+                return "AI SAFETY ADVISORY: Station is currently offline or sensor is disconnected. Unable to confirm current water level.";
+            }
+
             String advice;
-            if (waterLevel > 70) {
+            if (waterLevel > 70.0) {
                 advice = "DANGER: High water levels detected! Evacuate immediately to the nearest center if your area is prone to flooding.";
             } else if (condition != null && (condition.toLowerCase().contains("rain") || condition.toLowerCase().contains("storm") || condition.toLowerCase().contains("thunderstorm"))) {
-                if (waterLevel > 50) {
+                if (waterLevel > 50.0) {
                     advice = "WARNING: " + condition + " detected with rising water levels. Prepare your emergency kit and stay alert.";
                 } else {
                     advice = "ADVISORY: " + condition + " detected. Roads may be slippery and visibility reduced. Avoid low-lying areas.";
                 }
-            } else if (waterLevel > 50) {
-                advice = "ADVISORY: Water levels are rising even without local rain. Please check conditions in neighboring areas.";
+            } else if (waterLevel > 50.0) {
+                advice = "WARNING: Water level is elevated (50 cm – 70 cm) even without local rain. Please check conditions in neighboring barangays.";
             } else {
-                advice = "Current status is SAFE. Stay informed of weather updates via PAGASA and local authorities.";
+                advice = "Current status is SAFE (<= 50.0 cm). Stay informed of weather updates via PAGASA and local authorities.";
             }
             return "AI SAFETY UPDATE: " + advice;
+        }
+
+        public static String getWeatherAdvice(String condition, double temp, double waterLevel) {
+            return getWeatherAdvice(condition, temp, waterLevel, waterLevel >= 0.0);
         }
     }
 
@@ -170,7 +206,7 @@ public class MainActivity extends AppCompatActivity {
             public WeatherResponse.Main main;
             public WeatherResponse.Weather[] weather;
             public WeatherResponse.Wind wind;
-            public double pop; // Probability of precipitation
+            public double pop;
             public String dt_txt;
         }
     }
@@ -200,7 +236,6 @@ public class MainActivity extends AppCompatActivity {
         EdgeToEdge.enable(this);
         setContentView(R.layout.activity_main);
         
-        // Handle incoming station from notification or restore saved station
         if (getIntent().hasExtra("station_id")) {
             selectedStationId = getIntent().getStringExtra("station_id");
             selectedStationName = getIntent().getStringExtra("station_name");
@@ -214,7 +249,6 @@ public class MainActivity extends AppCompatActivity {
         databaseRef = FirebaseDatabase.getInstance(DB_URL).getReference();
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
 
-        // Initialize Weather Service
         Retrofit retrofit = new Retrofit.Builder()
                 .baseUrl("https://api.openweathermap.org/data/2.5/")
                 .addConverterFactory(GsonConverterFactory.create())
@@ -227,7 +261,6 @@ public class MainActivity extends AppCompatActivity {
             Log.e("MAIN", "AI Helper init failed: " + t.getMessage());
         }
 
-        // UI
         drawerLayout = findViewById(R.id.drawerLayout);
         navigationView = findViewById(R.id.navigationView);
         toolbar = findViewById(R.id.toolbar);
@@ -337,7 +370,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onDataChange(@NonNull DataSnapshot snapshot) {
                 boolean connected = Boolean.TRUE.equals(snapshot.getValue(Boolean.class));
-                if (!connected && lastUpdatedText != null && (txtWaterLevel == null || txtWaterLevel.getText().toString().equals("--.-"))) {
+                if (!connected && lastUpdatedText != null && !hasValidLiveReading) {
                     lastUpdatedText.setText("Connecting / Network Unavailable...");
                 }
             }
@@ -550,100 +583,38 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void loadWaterLevel() {
-        boolean isCityWide = "MUN_ALL".equals(selectedStationId);
-
-        if (waterLevelListener != null && activeWaterLevelRef != null) {
-            activeWaterLevelRef.removeEventListener(waterLevelListener);
-        }
-
-        if (txtWaterLevel != null) txtWaterLevel.setText("--.-");
-        if (statusText != null) statusText.setText("LOADING");
-        if (lastUpdatedText != null) lastUpdatedText.setText("Connecting...");
-
-        waterLevelListener = new ValueEventListener() {
-            @Override
-            public void onDataChange(@NonNull DataSnapshot snapshot) {
-                if (isFinishing() || isDestroyed()) return;
-                if (snapshot.exists()) {
-                    try {
-                        if (isCityWide) {
-                            double maxLevel = -1.0;
-                            String maxTs = "";
-                            long maxTsMillis = 0;
-                            Double maxPct = null;
-                            boolean valid = false;
-                            for (DataSnapshot stationSnap : snapshot.getChildren()) {
-                                DataSnapshot currentSnap = stationSnap.child("Current");
-                                Object rawValue = FloodStatusHelper.getWaterLevelValueFromSnapshot(currentSnap);
-                                Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(currentSnap);
-                                long tsMillis = FloodStatusHelper.parseTimestampToMillis(tsObj);
-                                boolean isStale = FloodStatusHelper.isStaleTimestamp(tsMillis);
-
-                                if (rawValue != null && FloodStatusHelper.isValidWaterLevelReading(rawValue) && !isStale) {
-                                    double lvl = FloodStatusHelper.parseWaterLevel(rawValue);
-                                    if (lvl > maxLevel) {
-                                        maxLevel = lvl;
-                                        maxPct = FloodStatusHelper.getPercentageValueFromSnapshot(currentSnap);
-                                        maxTsMillis = tsMillis;
-                                        if (maxTsMillis > 0) {
-                                            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.getDefault());
-                                            maxTs = sdf.format(new java.util.Date(maxTsMillis));
-                                        } else if (tsObj instanceof String) {
-                                            maxTs = (String) tsObj;
-                                        }
-                                    }
-                                    valid = true;
-                                }
-                            }
-                            if (valid) {
-                                updateUI(maxLevel, maxTs, maxTsMillis, true, maxPct);
-                            } else {
-                                updateUI(Double.NaN, "Data Unavailable", 0, false, null);
-                            }
-                        } else {
-                            Object rawValue = FloodStatusHelper.getWaterLevelValueFromSnapshot(snapshot);
-                            Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(snapshot);
-                            Double arduinoPct = FloodStatusHelper.getPercentageValueFromSnapshot(snapshot);
-                            
-                            long tsMillis = FloodStatusHelper.parseTimestampToMillis(tsObj);
-                            String timestamp = "";
-                            if (tsMillis > 0) {
-                                java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.getDefault());
-                                timestamp = sdf.format(new java.util.Date(tsMillis));
-                            } else if (tsObj instanceof String) {
-                                timestamp = (String) tsObj;
-                            }
-
-                            if (rawValue != null && FloodStatusHelper.isValidWaterLevelReading(rawValue)) {
-                                double level = FloodStatusHelper.parseWaterLevel(rawValue);
-                                updateUI(level, timestamp, tsMillis, true, arduinoPct);
-                            } else {
-                                updateUI(Double.NaN, "Data Unavailable", 0, false, null);
-                            }
-                        }
-                    } catch (Exception e) {
-                        Log.e("FIREBASE_DEBUG", "Error parsing level: " + e.getMessage());
-                        updateUI(Double.NaN, "Data error", 0, false, null);
-                    }
-                } else {
-                    updateUI(Double.NaN, "Station empty", 0, false, null);
-                }
+        if (currentFeed != null) currentFeed.close();
+        showUnavailableReading();
+        currentFeed = StationFeed.current(databaseRef, selectedStationId, reading -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (reading == null) {
+                showUnavailableReading();
+                return;
             }
-
-            @Override
-            public void onCancelled(@NonNull DatabaseError error) {
-                if (isFinishing() || isDestroyed()) return;
-                Log.e("FIREBASE_DEBUG", "Database Error: " + error.getMessage());
-                if (lastUpdatedText != null) lastUpdatedText.setText("Connecting / Network Unavailable...");
+            boolean sourceChanged = !reading.stationId.equals(liveStationId);
+            if (sourceChanged) cancelTrend();
+            if (sourceChanged || !FloodStatusHelper.getStatus(reading.level)
+                    .equals(FloodStatusHelper.getStatus(currentWaterLevel))) {
+                adviceVersion++;
             }
-        };
+            liveStationId = reading.stationId;
+            String sourceName = FloodStatusHelper.getStationDisplayName(reading.stationId);
+            selectedStationName = StationFeed.ALL_LOCATIONS.equals(selectedStationId)
+                    ? FloodStatusHelper.getStationDisplayName(selectedStationId) : sourceName;
+            updateUI(reading.level, reading.timestamp, reading.percentage, sourceChanged);
+            if (StationFeed.ALL_LOCATIONS.equals(selectedStationId) && stationName != null) {
+                stationName.setText("Highest: " + sourceName);
+            }
+            if (sourceChanged) fetchWeatherAndNotify();
+        });
+    }
 
-        if (isCityWide) {
-            activeWaterLevelRef = databaseRef.child("FloodMonitoringSystem").child("Stations");
-        } else {
-            activeWaterLevelRef = databaseRef.child("FloodMonitoringSystem").child("Stations").child(selectedStationId).child("Current");
-        }
-        activeWaterLevelRef.addValueEventListener(waterLevelListener);
+    private void showUnavailableReading() {
+        if (liveStationId != null) adviceVersion++;
+        liveStationId = null;
+        cancelTrend();
+        selectedStationName = FloodStatusHelper.getStationDisplayName(selectedStationId);
+        updateUI(Double.NaN, 0, null, false);
     }
 
     private void showStationSelectionDialog() {
@@ -665,51 +636,72 @@ public class MainActivity extends AppCompatActivity {
         builder.show();
     }
 
-    private void updateUI(double level, String timestamp, long timestampMillis, boolean isValidReading) {
-        updateUI(level, timestamp, timestampMillis, isValidReading, null);
-    }
-
-    private void updateUI(double level, String timestamp, long timestampMillis, boolean isValidReading, Double explicitPct) {
+    private void updateUI(double level, long timestampMillis, Double explicitPct, boolean sourceChanged) {
+        int neutralGrayColor = ContextCompat.getColor(this, R.color.text_secondary);
         int textColor = ContextCompat.getColor(this, R.color.blue_primary);
 
         TextView lblWaterLevel = findViewById(R.id.lblWaterLevel);
         TextView txtUnit = findViewById(R.id.txtUnit);
         ImageView imgLevelIcon = findViewById(R.id.imgLevelIcon);
 
-        if (lblWaterLevel != null) lblWaterLevel.setTextColor(textColor);
-        if (txtUnit != null) txtUnit.setTextColor(textColor);
-        if (imgLevelIcon != null) imgLevelIcon.setColorFilter(textColor, android.graphics.PorterDuff.Mode.SRC_ATOP);
+        // Offline Station or Corrupt Sensor Reading Handling
+        if (!Double.isFinite(level) || level < 0.0 || FloodStatusHelper.isStaleTimestamp(timestampMillis)) {
+            hasValidLiveReading = false;
+            currentWaterLevel = -1.0;
 
-        if (!isValidReading || Double.isNaN(level)) {
-            currentWaterLevel = 0.0;
+            if (lblWaterLevel != null) lblWaterLevel.setTextColor(neutralGrayColor);
+            if (txtUnit != null) txtUnit.setTextColor(neutralGrayColor);
+            if (imgLevelIcon != null) imgLevelIcon.setColorFilter(neutralGrayColor, android.graphics.PorterDuff.Mode.SRC_ATOP);
+
             if (txtWaterLevel != null) {
                 txtWaterLevel.setText("--.-");
-                txtWaterLevel.setTextColor(textColor);
+                txtWaterLevel.setTextColor(neutralGrayColor);
             }
             if (statusText != null) {
                 statusText.setText("NO DATA");
-                statusText.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+                statusText.setTextColor(neutralGrayColor);
             }
             if (trendText != null) {
                 trendText.setText("N/A");
-                trendText.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+                trendText.setTextColor(neutralGrayColor);
             }
             if (lastUpdatedText != null) {
-                lastUpdatedText.setText("Data Unavailable");
+                lastUpdatedText.setText("Station Offline / Disconnected");
             }
             if (stationName != null) {
                 stationName.setText(selectedStationName);
             }
+
+            // Set neutral gray background wave on waterLevelCircle
+            if (waterLevelCircle instanceof ImageView) {
+                ((ImageView) waterLevelCircle).setColorFilter(neutralGrayColor, android.graphics.PorterDuff.Mode.SRC_ATOP);
+                android.view.ViewGroup.LayoutParams lp = waterLevelCircle.getLayoutParams();
+                if (lp != null) {
+                    lp.height = (int) (40 * getResources().getDisplayMetrics().density); // Minimum height
+                    waterLevelCircle.setLayoutParams(lp);
+                }
+            }
+
+            if (txtAIAdvice != null) {
+                txtAIAdvice.setText("AI SAFETY ADVISORY: Station is currently offline or sensor is disconnected. Unable to confirm current water level.");
+            }
+
             stopForegroundSoundAlert();
             stopForegroundVibration();
             FlashlightHelper.stopFlashAlert(this);
             return;
         }
 
+        // Active Live Reading Handling
+        hasValidLiveReading = true;
         double oldLevel = currentWaterLevel;
         currentWaterLevel = level;
-        boolean isStale = FloodStatusHelper.isStaleTimestamp(timestampMillis);
-        String status = FloodStatusHelper.getStatus(level, isStale);
+
+        if (lblWaterLevel != null) lblWaterLevel.setTextColor(textColor);
+        if (txtUnit != null) txtUnit.setTextColor(textColor);
+        if (imgLevelIcon != null) imgLevelIcon.setColorFilter(textColor, android.graphics.PorterDuff.Mode.SRC_ATOP);
+
+        String status = FloodStatusHelper.getStatus(level);
         int colorRes = FloodStatusHelper.getStatusColorForStatus(this, status);
 
         if (txtWaterLevel != null) {
@@ -722,7 +714,7 @@ public class MainActivity extends AppCompatActivity {
             statusText.setTextColor(colorRes);
         }
 
-        if (isStale || !FloodStatusHelper.isDangerOrCritical(status)) {
+        if (!FloodStatusHelper.isDangerOrCritical(status)) {
             stopForegroundSoundAlert();
             stopForegroundVibration();
             FlashlightHelper.stopFlashAlert(this);
@@ -730,18 +722,12 @@ public class MainActivity extends AppCompatActivity {
         lastNotifiedStatus = status;
         lastStatus = status;
 
-        if (Math.abs(level - oldLevel) > 0.5 || oldLevel == 0.0) {
+        if (sourceChanged || Math.abs(level - oldLevel) > 0.5 || oldLevel < 0) {
             calculateAndDisplayTrend(level);
         }
 
         if (lastUpdatedText != null) {
-            if (timestampMillis > 0) {
-                lastUpdatedText.setText(FloodStatusHelper.formatFreshnessWithAge(timestampMillis));
-            } else if (timestamp != null && !timestamp.isEmpty() && !timestamp.startsWith("Data error") && !timestamp.startsWith("No data") && !timestamp.startsWith("Station empty")) {
-                lastUpdatedText.setText(FloodStatusHelper.formatFreshness(timestamp));
-            } else {
-                lastUpdatedText.setText("Data Unavailable");
-            }
+            lastUpdatedText.setText(FloodStatusHelper.formatFreshnessWithAge(timestampMillis));
         }
 
         if (stationName != null) {
@@ -765,69 +751,50 @@ public class MainActivity extends AppCompatActivity {
         toolbar.setTitle("Dashboard");
     }
 
+    private void cancelTrend() {
+        if (trendListener != null) trendRef.removeEventListener(trendListener);
+        trendListener = null;
+    }
+
     private void calculateAndDisplayTrend(double currentLevel) {
-        long oneHourAgoMillis = System.currentTimeMillis() - 3600000;
-        boolean isCityWide = "MUN_ALL".equals(selectedStationId);
-        
-        DatabaseReference historyQueryRef;
-        if (isCityWide) {
-            historyQueryRef = databaseRef.child("FloodMonitoringSystem").child("Stations");
-        } else {
-            historyQueryRef = databaseRef.child("FloodMonitoringSystem").child("Stations").child(selectedStationId).child("History");
+        cancelTrend();
+        if (trendText != null) {
+            trendText.setText("N/A");
+            trendText.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
         }
-
-        historyQueryRef.addListenerForSingleValueEvent(new ValueEventListener() {
-                @Override
-                public void onDataChange(@NonNull DataSnapshot snapshot) {
-                    if (isFinishing() || isDestroyed()) return;
-                    double pastLevel = -1.0;
-
-                    if (isCityWide) {
-                        for (DataSnapshot stationSnap : snapshot.getChildren()) {
-                            DataSnapshot histSnap = stationSnap.child("History");
-                            for (DataSnapshot data : histSnap.getChildren()) {
-                                try {
-                                    Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(data);
-                                    long ts = FloodStatusHelper.parseTimestampToMillis(tsObj);
-
-                                    if (ts > 0 && ts <= oneHourAgoMillis) {
-                                        Object val = FloodStatusHelper.getWaterLevelValueFromSnapshot(data);
-                                        if (val != null) {
-                                            double pLvl = FloodStatusHelper.parseWaterLevel(val);
-                                            if (pLvl > pastLevel) pastLevel = pLvl;
-                                        }
-                                    }
-                                } catch (Exception ignored) {}
-                            }
-                        }
-                    } else {
-                        for (DataSnapshot data : snapshot.getChildren()) {
-                            try {
-                                Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(data);
-                                long ts = FloodStatusHelper.parseTimestampToMillis(tsObj);
-
-                                if (ts > 0 && ts <= oneHourAgoMillis) {
-                                    Object val = FloodStatusHelper.getWaterLevelValueFromSnapshot(data);
-                                    if (val != null) {
-                                        pastLevel = FloodStatusHelper.parseWaterLevel(val);
-                                    }
-                                }
-                            } catch (Exception ignored) {}
-                        }
-                    }
-
-                    String trend = FloodStatusHelper.getTrend(currentLevel, pastLevel);
-                    int trendColor = FloodStatusHelper.getTrendColor(MainActivity.this, trend);
-
-                    if (trendText != null) {
-                        trendText.setText(trend);
-                        trendText.setTextColor(trendColor);
+        long cutoff = System.currentTimeMillis() - 3600000L;
+        trendRef = databaseRef.child("FloodMonitoringSystem").child("Stations")
+                .child(liveStationId).child("History");
+        trendListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (trendListener != this || !hasValidLiveReading || isFinishing() || isDestroyed()) return;
+                trendListener = null;
+                long latest = 0;
+                double pastLevel = -1.0;
+                for (DataSnapshot data : snapshot.getChildren()) {
+                    long timestamp = FloodStatusHelper.parseTimestampToMillis(
+                            FloodStatusHelper.getTimestampValueFromSnapshot(data));
+                    Object raw = FloodStatusHelper.getWaterLevelValueFromSnapshot(data);
+                    if (timestamp > latest && timestamp <= cutoff
+                            && FloodStatusHelper.isValidWaterLevelReading(raw)) {
+                        latest = timestamp;
+                        pastLevel = FloodStatusHelper.parseWaterLevel(raw);
                     }
                 }
+                if (trendText != null && latest > 0) {
+                    String trend = FloodStatusHelper.getTrend(currentLevel, pastLevel);
+                    trendText.setText(trend);
+                    trendText.setTextColor(FloodStatusHelper.getTrendColor(MainActivity.this, trend));
+                }
+            }
 
-                @Override
-                public void onCancelled(@NonNull DatabaseError error) {}
-            });
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {
+                if (trendListener == this) trendListener = null;
+            }
+        };
+        trendRef.addListenerForSingleValueEvent(trendListener);
     }
 
     private void fetchWeatherAndNotify() {
@@ -859,18 +826,20 @@ public class MainActivity extends AppCompatActivity {
                                 double humidity = weather.main.humidity;
                                 double windSpeed = (weather.wind != null) ? weather.wind.speed : 0.0;
 
-                                String fallbackAdvice = SmartAI.getWeatherAdvice(condition, temp, currentWaterLevel);
+                                String fallbackAdvice = SmartAI.getWeatherAdvice(condition, temp, currentWaterLevel, hasValidLiveReading);
 
                                 WeatherHelper.checkAndNotifyWeatherChange(MainActivity.this, condition, temp, humidity, windSpeed, 0.0, selectedStationName);
 
-                                if (aiHelper != null) {
+                                if (aiHelper != null && hasValidLiveReading) {
+                                    int requestedAdviceVersion = adviceVersion;
                                     aiHelper.generateSafetyAdvice(
                                         condition, temp, humidity, windSpeed, 0.0, currentWaterLevel, currentMunicipality, "Current weather: " + condition,
                                         new FirebaseAIHelper.AICallback() {
                                             @Override
                                             public void onSuccess(String result) {
                                                 runOnUiThread(() -> {
-                                                    if (isFinishing() || isDestroyed()) return;
+                                                    if (isFinishing() || isDestroyed() || !hasValidLiveReading
+                                                            || requestedAdviceVersion != adviceVersion) return;
                                                     try {
                                                         String advice = result;
                                                         if (result != null && !result.trim().isEmpty() && result.trim().startsWith("{")) {
@@ -893,7 +862,8 @@ public class MainActivity extends AppCompatActivity {
                                             @Override
                                             public void onError(Throwable t) {
                                                 runOnUiThread(() -> {
-                                                    if (isFinishing() || isDestroyed()) return;
+                                                    if (isFinishing() || isDestroyed() || !hasValidLiveReading
+                                                            || requestedAdviceVersion != adviceVersion) return;
                                                     if (txtAIAdvice != null) txtAIAdvice.setText(fallbackAdvice);
                                                 });
                                             }
@@ -926,12 +896,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        if (waterLevelListener != null && activeWaterLevelRef != null) {
-            activeWaterLevelRef.removeEventListener(waterLevelListener);
-            try {
-                activeWaterLevelRef.keepSynced(false);
-            } catch (Throwable ignored) {}
-        }
+        if (currentFeed != null) currentFeed.close();
+        cancelTrend();
         if (connectedListener != null && connectedRef != null) {
             connectedRef.removeEventListener(connectedListener);
         }
@@ -962,19 +928,20 @@ public class MainActivity extends AppCompatActivity {
                                 String condition = weather.weather[0].main;
                                 double temp = weather.main.temp;
                                 
-                                String advice = SmartAI.getWeatherAdvice(condition, temp, currentWaterLevel);
+                                String advice = SmartAI.getWeatherAdvice(condition, temp, currentWaterLevel, hasValidLiveReading);
                                 
                                 runOnUiThread(() -> {
                                     if (isFinishing() || isDestroyed()) return;
                                     if (txtAIAdvice != null) txtAIAdvice.setText(advice);
                                     
                                     try {
+                                        String levelStr = hasValidLiveReading ? String.format(Locale.getDefault(), "%.1f cm", currentWaterLevel) : "NO DATA (Sensor Disconnected)";
                                         new AlertDialog.Builder(MainActivity.this)
                                                 .setTitle("Weather Safety Advisory")
                                                 .setMessage("Location: " + currentMunicipality + " (" + selectedStationName + ")\n" +
                                                         "Weather: " + condition + "\n" +
                                                         "Temperature: " + String.format(Locale.getDefault(), "%.1f°C", temp) + "\n" +
-                                                        "Water Level: " + String.format(Locale.getDefault(), "%.1f cm", currentWaterLevel) + "\n\n" +
+                                                        "Water Level: " + levelStr + "\n\n" +
                                                         advice)
                                                 .setPositiveButton("Close", null)
                                                 .show();
@@ -1007,42 +974,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void triggerForegroundVibration(boolean isCritical) {
-        try {
-            Vibrator v;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                android.os.VibratorManager vm = (android.os.VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-                v = vm != null ? vm.getDefaultVibrator() : null;
-            } else {
-                v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-            }
-            if (v == null || !v.hasVibrator()) return;
-
-            v.cancel();
-
-            if (isCritical) {
-                long[] pattern = {0, 1000, 500, 1000, 500, 1000, 500, 1000, 500, 1000};
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    android.media.AudioAttributes audioAttributes = new android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build();
-                    v.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1), audioAttributes);
-                } else {
-                    v.vibrate(pattern, -1);
-                }
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    v.vibrate(android.os.VibrationEffect.createOneShot(500, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
-                } else {
-                    v.vibrate(500);
-                }
-            }
-        } catch (Throwable t) {
-            Log.e("MainActivity", "Failed to trigger vibration: " + t.getMessage());
-        }
-    }
-
     private void stopForegroundVibration() {
         try {
             Vibrator v;
@@ -1056,35 +987,6 @@ public class MainActivity extends AppCompatActivity {
                 v.cancel();
             }
         } catch (Throwable ignored) {}
-    }
-
-    private void triggerForegroundSoundAlert() {
-        try {
-            stopForegroundSoundAlert();
-            foregroundMediaPlayer = MediaPlayer.create(this, R.raw.whistle);
-            if (foregroundMediaPlayer == null) {
-                Uri alarmUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM);
-                if (alarmUri == null) alarmUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION);
-                foregroundMediaPlayer = MediaPlayer.create(this, alarmUri);
-            }
-            if (foregroundMediaPlayer != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    android.media.AudioAttributes aa = new android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build();
-                    foregroundMediaPlayer.setAudioAttributes(aa);
-                }
-                foregroundMediaPlayer.setLooping(true);
-                foregroundMediaPlayer.start();
-
-                // Automatically stop sound after exactly 5 seconds
-                foregroundSoundHandler.removeCallbacksAndMessages(null);
-                foregroundSoundHandler.postDelayed(this::stopForegroundSoundAlert, 5000L);
-            }
-        } catch (Throwable t) {
-            Log.e("MainActivity", "Failed to play foreground sound alert: " + t.getMessage());
-        }
     }
 
     private void stopForegroundSoundAlert() {

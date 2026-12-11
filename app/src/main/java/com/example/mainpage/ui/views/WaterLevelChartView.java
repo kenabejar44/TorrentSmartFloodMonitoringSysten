@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.ui.views;
 
 import android.content.Context;
 import android.graphics.Canvas;
@@ -12,6 +12,10 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
+
+import com.example.mainpage.R;
+import com.example.mainpage.helpers.FloodStatusHelper;
+
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -21,7 +25,9 @@ import java.util.Locale;
 /**
  * Custom lightweight Chart View for rendering Historical Water-Level trend graphs.
  * Displays Y-axis scale (cm), X-axis timeline, threshold lines (SAFE 50cm, DANGER 70cm),
- * smooth line graph with gradient fill, and interactive point tooltips.
+ * smooth line graph with gradient fill, and callout value badges.
+ *
+ * Designed with adequate right-padding to ensure threshold labels are never clipped.
  */
 public class WaterLevelChartView extends View {
 
@@ -146,7 +152,8 @@ public class WaterLevelChartView extends View {
         }
 
         float paddingLeft = dpToPx(44);
-        float paddingRight = dpToPx(44);
+        // Increased right padding to 85dp to ensure threshold labels are never clipped
+        float paddingRight = dpToPx(85);
         float paddingTop = dpToPx(28);
         float paddingBottom = dpToPx(36);
 
@@ -157,7 +164,7 @@ public class WaterLevelChartView extends View {
 
         // 1. Calculate min and max bounds
         double minLevel = 0.0;
-        double maxLevel = 100.0; // Ensure thresholds (40 and 70) are always in view
+        double maxLevel = 100.0; // Ensure thresholds (50 and 70) are always in view
         long minTime = dataPoints.get(0).timestampMs;
         long maxTime = dataPoints.get(dataPoints.size() - 1).timestampMs;
 
@@ -197,13 +204,13 @@ public class WaterLevelChartView extends View {
             canvas.drawText("SAFE (50cm)", width - paddingRight + dpToPx(4), ySafe + dpToPx(3), axisTextPaint);
         }
 
-        // Draw CRITICAL/DANGER threshold (70 cm) line
+        // Draw DANGER threshold (70 cm) line
         if (70.0 >= minLevel && 70.0 <= maxLevel) {
             float yCrit = paddingTop + chartHeight - (float) ((70.0 - minLevel) / levelRange * chartHeight);
             canvas.drawLine(paddingLeft, yCrit, width - paddingRight, yCrit, thresholdCriticalPaint);
             axisTextPaint.setTextAlign(Paint.Align.LEFT);
             axisTextPaint.setColor(ContextCompat.getColor(getContext(), R.color.critical_red));
-            canvas.drawText("DANG (70cm)", width - paddingRight + dpToPx(4), yCrit + dpToPx(3), axisTextPaint);
+            canvas.drawText("DANGER (70cm)", width - paddingRight + dpToPx(4), yCrit + dpToPx(3), axisTextPaint);
         }
 
         axisTextPaint.setColor(ContextCompat.getColor(getContext(), R.color.text_secondary));

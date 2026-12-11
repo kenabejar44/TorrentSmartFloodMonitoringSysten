@@ -54,6 +54,17 @@
                 android:fontFamily="sans-serif-medium"
                 android:textColor="@color/text_secondary"
                 android:layout_marginTop="2dp" />
+
+            <TextView
+                android:id="@+id/txtCenterDistance"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="0.5 km away"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:textColor="@color/primary_blue"
+                android:visibility="gone"
+                android:layout_marginTop="2dp" />
         </LinearLayout>
 
         <ImageButton
@@ -62,7 +73,8 @@
             android:layout_height="40dp"
             android:src="@android:drawable/ic_menu_directions"
             android:background="?attr/selectableItemBackgroundBorderless"
-            app:tint="@color/primary" />
+            app:tint="@color/primary_blue"
+            android:contentDescription="Get directions" />
 
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

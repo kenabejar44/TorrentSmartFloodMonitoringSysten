@@ -2,12 +2,20 @@ package com.example.mainpage;
 
 import android.app.Application;
 import android.util.Log;
+
+import com.example.mainpage.helpers.WeatherHelper;
+import com.example.mainpage.services.MyFirebaseMessagingService;
+
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.appcheck.FirebaseAppCheck;
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory;
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory;
 import com.google.firebase.auth.FirebaseAuth;
 
+/**
+ * Main Application class initializing Firebase, Anonymous Auth, App Check,
+ * WorkManager weather scheduling, and FCM notification topics.
+ */
 public class MainApplication extends Application {
     @Override
     public void onCreate() {
@@ -16,7 +24,6 @@ public class MainApplication extends Application {
         // Initialize Firebase
         FirebaseApp.initializeApp(this);
 
-        
         // Automatic guest authentication for unauthenticated monitoring access
         try {
             FirebaseAuth auth = FirebaseAuth.getInstance();

@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.helpers;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -15,9 +15,16 @@ import androidx.work.NetworkType;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
+import com.example.mainpage.ui.dashboard.MainActivity;
+import com.example.mainpage.services.WeatherMonitoringWorker;
+
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * Standardized Helper for evaluating local weather metrics (Heat Index, Rain Probability, Wind),
+ * assessing severity advisories, and issuing deduplicated notifications.
+ */
 public class WeatherHelper {
 
     public static final String WEATHER_CHANNEL_ID = "weather_alerts_v2";

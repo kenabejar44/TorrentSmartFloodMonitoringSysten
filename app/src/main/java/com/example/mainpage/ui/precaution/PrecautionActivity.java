@@ -1,10 +1,16 @@
-package com.example.mainpage;
+package com.example.mainpage.ui.precaution;
 
 import android.os.Bundle;
 import android.content.Context;
 import android.content.res.Configuration;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.example.mainpage.R;
+import com.example.mainpage.helpers.SafeAreaHelper;
+
+/**
+ * Safety Precautions Activity displaying essential flood preparedness guidelines before, during, and after floods.
+ */
 public class PrecautionActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {

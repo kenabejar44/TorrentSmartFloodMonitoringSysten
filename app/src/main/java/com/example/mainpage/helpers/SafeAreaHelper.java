@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.helpers;
 
 import android.view.View;
 import androidx.activity.EdgeToEdge;
@@ -7,11 +7,15 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+/**
+ * Standardized Helper for handling Android System Bars Window Insets (Edge-to-Edge).
+ * Applies status bar and navigation bar padding cleanly to top toolbars, bottom navigation, and root views.
+ */
 public class SafeAreaHelper {
 
     /**
      * Enables edge-to-edge and applies insets to a top view (toolbar) and optional bottom view.
-     * This is the recommended way to handle notches and status bars consistently.
+     * Handle notches and status bars consistently.
      */
     public static void apply(AppCompatActivity activity, View topView, View bottomView) {
         EdgeToEdge.enable(activity);
@@ -60,7 +64,7 @@ public class SafeAreaHelper {
     }
 
     /**
-     * Applies insets to the root view directly. Useful for full-screen activities like Login.
+     * Applies insets to the root view directly.
      */
     public static void applyToRoot(AppCompatActivity activity) {
         EdgeToEdge.enable(activity);

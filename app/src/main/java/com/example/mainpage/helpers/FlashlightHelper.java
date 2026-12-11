@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.helpers;
 
 import android.content.Context;
 import android.content.pm.PackageManager;

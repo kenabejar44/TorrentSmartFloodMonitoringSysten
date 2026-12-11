@@ -14,3 +14,6 @@
 .cxx
 secrets.properties
 local.properties
+
+/ESP8266/FirebaseCommunication/esp12e/station_secrets.h
+/Compress ZIP 2.zip

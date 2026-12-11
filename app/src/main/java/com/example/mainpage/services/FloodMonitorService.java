@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.services;
 
 import android.Manifest;
 import android.app.AlarmManager;
@@ -28,11 +28,17 @@ import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
-import com.google.firebase.database.DataSnapshot;
-import com.google.firebase.database.DatabaseError;
+import com.example.mainpage.BuildConfig;
+import com.example.mainpage.helpers.FlashlightHelper;
+import com.example.mainpage.data.StationFeed;
+import com.example.mainpage.helpers.FloodStatusHelper;
+import com.example.mainpage.helpers.NotificationDeduplicator;
+import com.example.mainpage.helpers.PagasaWeatherHelper;
+import com.example.mainpage.helpers.WeatherHelper;
+import com.example.mainpage.ui.dashboard.MainActivity;
+
 import com.google.firebase.database.DatabaseReference;
 import com.google.firebase.database.FirebaseDatabase;
-import com.google.firebase.database.ValueEventListener;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,6 +49,10 @@ import retrofit2.Response;
 import retrofit2.Retrofit;
 import retrofit2.converter.gson.GsonConverterFactory;
 
+/**
+ * Foreground Monitoring Service for Continuous Background Flood Detection,
+ * Dynamic Threshold Monitoring, Emergency Audio/Vibration Alerts, and Weather Advisory Checks.
+ */
 public class FloodMonitorService extends Service {
 
     private static final String TAG = "FloodMonitorService";
@@ -52,8 +62,8 @@ public class FloodMonitorService extends Service {
     private static final int ALERT_NOTIFICATION_ID = 3;
 
     private DatabaseReference databaseRef;
-    private DatabaseReference activeServiceRef;
-    private ValueEventListener monitorListener;
+    private StationFeed currentFeed;
+    private String alertStationId;
     private String selectedStationId = "ST001";
     private String selectedStationName = "Putatan";
     private String lastStatus = null;
@@ -79,8 +89,7 @@ public class FloodMonitorService extends Service {
         selectedStationId = FloodStatusHelper.getSavedStationId(this);
         selectedStationName = FloodStatusHelper.getSavedStationName(this);
         currentMunicipality = FloodStatusHelper.getSavedMunicipality(this);
-        lastStatus = FloodStatusHelper.getSavedLastStatus(this);
-        lastNotifiedStatus = FloodStatusHelper.getSavedLastNotifiedStatusForStation(this, selectedStationId);
+        lastStatus = "NO DATA";
 
         startForeground(FOREGROUND_NOTIFICATION_ID, getForegroundNotification());
         
@@ -117,7 +126,6 @@ public class FloodMonitorService extends Service {
         });
 
         if (weatherService == null) return;
-        // Default coordinates for Muntinlupa if location not yet updated
         double lat = 14.3917;
         double lon = 121.0445;
 
@@ -202,17 +210,17 @@ public class FloodMonitorService extends Service {
                 }
             }
             alertChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-            android.media.AudioAttributes alarmAttributes = new android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            AudioAttributes alarmAttributes = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build();
-            alertChannel.setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM), alarmAttributes);
+            alertChannel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), alarmAttributes);
             manager.createNotificationChannel(alertChannel);
         }
     }
 
     private Notification getForegroundNotification() {
-        return getForegroundNotification(lastStatus != null ? lastStatus : "SAFE");
+        return getForegroundNotification(lastStatus != null ? lastStatus : "NO DATA");
     }
 
     private Notification getForegroundNotification(String status) {
@@ -242,90 +250,42 @@ public class FloodMonitorService extends Service {
     }
 
     private void startMonitoring() {
-        if (monitorListener != null && activeServiceRef != null) {
-            activeServiceRef.removeEventListener(monitorListener);
-        }
-
-        lastNotifiedStatus = FloodStatusHelper.getSavedLastNotifiedStatusForStation(this, selectedStationId);
-        boolean isCityWide = "MUN_ALL".equals(selectedStationId);
-
-        monitorListener = new ValueEventListener() {
-            @Override
-            public void onDataChange(@NonNull DataSnapshot snapshot) {
-                if (snapshot.exists()) {
-                    try {
-                        if (isCityWide) {
-                            double maxLevel = -1.0;
-                            Object maxTsObj = null;
-                            boolean valid = false;
-                            for (DataSnapshot stationSnap : snapshot.getChildren()) {
-                                DataSnapshot currentSnap = stationSnap.child("Current");
-                                Object rawValue = FloodStatusHelper.getWaterLevelValueFromSnapshot(currentSnap);
-                                Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(currentSnap);
-                                long tsMillis = FloodStatusHelper.parseTimestampToMillis(tsObj);
-                                boolean isStale = FloodStatusHelper.isStaleTimestamp(tsMillis);
-
-                                if (rawValue != null && FloodStatusHelper.isValidWaterLevelReading(rawValue) && !isStale) {
-                                    double lvl = FloodStatusHelper.parseWaterLevel(rawValue);
-                                    if (lvl > maxLevel) {
-                                        maxLevel = lvl;
-                                        maxTsObj = tsObj;
-                                    }
-                                    valid = true;
-                                }
-                            }
-                            if (valid) {
-                                checkAndNotifyLevel(maxLevel, maxTsObj);
-                            }
-                        } else {
-                            Object rawValue = FloodStatusHelper.getWaterLevelValueFromSnapshot(snapshot);
-                            Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(snapshot);
-                            if (rawValue != null && FloodStatusHelper.isValidWaterLevelReading(rawValue)) {
-                                double level = FloodStatusHelper.parseWaterLevel(rawValue);
-                                checkAndNotifyLevel(level, tsObj);
-                            }
-                        }
-                    } catch (Exception e) {
-                        Log.e(TAG, "Error in data listener: " + e.getMessage());
-                    }
-                }
+        if (currentFeed != null) currentFeed.close();
+        alertStationId = null;
+        showNoData();
+        currentFeed = StationFeed.current(databaseRef, selectedStationId, reading -> {
+            if (reading == null) {
+                showNoData();
+                return;
             }
-
-            @Override
-            public void onCancelled(@NonNull DatabaseError error) {
-                Log.e(TAG, "Database monitoring cancelled: " + error.getMessage());
+            if (!reading.stationId.equals(alertStationId)) {
+                alertStationId = reading.stationId;
+                lastNotifiedStatus = FloodStatusHelper.getSavedLastNotifiedStatusForStation(this, alertStationId);
             }
-        };
-
-        if (isCityWide) {
-            activeServiceRef = databaseRef.child("FloodMonitoringSystem").child("Stations");
-        } else {
-            activeServiceRef = databaseRef.child("FloodMonitoringSystem").child("Stations").child(selectedStationId).child("Current");
-        }
-        activeServiceRef.addValueEventListener(monitorListener);
+            checkAndNotifyLevel(reading.level);
+        });
     }
 
-    private void checkAndNotifyLevel(double level, Object timestampObj) {
-        long tsMillis = FloodStatusHelper.parseTimestampToMillis(timestampObj);
-        long now = System.currentTimeMillis();
-        boolean isStale = (tsMillis > 0 && (now - tsMillis) > 7200000L); // 2 hours
-
-        String currentStatus = FloodStatusHelper.getStatus(level);
-        String stationName = FloodStatusHelper.getStationDisplayName(selectedStationId);
-
-        String statusDisplay = isStale ? currentStatus + " (Stale Data)" : currentStatus;
-        updateForegroundNotification(statusDisplay);
-
-        if (isStale) {
-            lastStatus = currentStatus;
-            lastNotifiedStatus = currentStatus;
-            FloodStatusHelper.saveLastStatus(this, lastStatus);
-            FloodStatusHelper.saveLastNotifiedStatusForStation(this, selectedStationId, lastNotifiedStatus);
-            FlashlightHelper.stopFlashAlert(this);
-            stopSoundAlert();
-            stopVibration();
-            return;
+    private void showNoData() {
+        if (alertStationId != null) {
+            FloodStatusHelper.saveLastNotifiedStatusForStation(this, alertStationId, "NO DATA");
+            alertStationId = null;
         }
+        lastStatus = "NO DATA";
+        FloodStatusHelper.saveLastStatus(this, lastStatus);
+        updateForegroundNotification(lastStatus);
+        FlashlightHelper.stopFlashAlert(this);
+        stopSoundAlert();
+        stopVibration();
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(ALERT_NOTIFICATION_ID);
+    }
+
+    private void checkAndNotifyLevel(double level) {
+        long now = System.currentTimeMillis();
+        String currentStatus = FloodStatusHelper.getStatus(level);
+        String stationName = FloodStatusHelper.getStationDisplayName(alertStationId);
+        updateForegroundNotification(currentStatus);
 
         boolean isDanger = FloodStatusHelper.isDangerOrCritical(currentStatus);
         boolean isWarning = FloodStatusHelper.STATUS_WARNING.equalsIgnoreCase(currentStatus);
@@ -335,7 +295,7 @@ public class FloodMonitorService extends Service {
         boolean statusChanged = !currentStatus.equalsIgnoreCase(lastNotifiedStatus);
 
         if (isDanger) {
-            // EVENT-BASED DANGER THRESHOLD (> 70.0 cm)
+            // DANGER THRESHOLD (> 70.0 cm)
             long lastSoundTime = FloodStatusHelper.getSavedLastCriticalSoundTime(this);
             boolean cooldownExpired = (lastSoundTime == 0) || ((now - lastSoundTime) >= CRITICAL_SOUND_COOLDOWN_MS);
 
@@ -348,43 +308,41 @@ public class FloodMonitorService extends Service {
 
                 FlashlightHelper.triggerFlashAlert(this);
                 triggerVibration(true);
-                triggerSoundAlert(); // Rings for exactly 5 seconds then auto-stops
-                NotificationDeduplicator.markWaterLevelDelivered(this, selectedStationId, currentStatus, level);
-            } else if (!NotificationDeduplicator.isDuplicateWaterLevel(this, selectedStationId, currentStatus, level)) {
+                triggerSoundAlert();
+                NotificationDeduplicator.markWaterLevelDelivered(this, alertStationId, currentStatus, level);
+            } else if (!NotificationDeduplicator.isDuplicateWaterLevel(this, alertStationId, currentStatus, level)) {
                 String title = "DANGER FLOOD ALERT: " + stationName;
                 String message = "DANGER: Water level at " + stationName + " is " + String.format(java.util.Locale.getDefault(), "%.1f", level) + " cm! Seek higher ground immediately.";
                 sendAlertNotification(title, message, ALERT_NOTIFICATION_ID, true);
-                NotificationDeduplicator.markWaterLevelDelivered(this, selectedStationId, currentStatus, level);
+                NotificationDeduplicator.markWaterLevelDelivered(this, alertStationId, currentStatus, level);
             }
 
             lastNotifiedStatus = currentStatus;
             lastStatus = currentStatus;
             FloodStatusHelper.saveLastStatus(this, lastStatus);
-            FloodStatusHelper.saveLastNotifiedStatusForStation(this, selectedStationId, lastNotifiedStatus);
+            FloodStatusHelper.saveLastNotifiedStatusForStation(this, alertStationId, lastNotifiedStatus);
 
         } else if (isWarning) {
-            // Water level reached WARNING threshold (50.1 - 70.0 cm)
-            // STOP & RESET danger-only alerts
+            // WARNING threshold (50.1 - 70.0 cm)
             stopSoundAlert();
             FlashlightHelper.stopFlashAlert(this);
             stopVibration();
             FloodStatusHelper.saveLastCriticalSoundTime(this, 0L);
 
-            if ((statusChanged || wasDanger) || !NotificationDeduplicator.isDuplicateWaterLevel(this, selectedStationId, currentStatus, level)) {
+            if ((statusChanged || wasDanger) || !NotificationDeduplicator.isDuplicateWaterLevel(this, alertStationId, currentStatus, level)) {
                 String title = "FLOOD WARNING: " + stationName;
                 String message = "Water level at " + stationName + " has reached WARNING level (" + String.format(java.util.Locale.getDefault(), "%.1f", level) + " cm). Stay alert and prepare emergency supplies.";
                 sendAlertNotification(title, message, ALERT_NOTIFICATION_ID, false);
-                NotificationDeduplicator.markWaterLevelDelivered(this, selectedStationId, currentStatus, level);
+                NotificationDeduplicator.markWaterLevelDelivered(this, alertStationId, currentStatus, level);
             }
 
             lastNotifiedStatus = currentStatus;
             lastStatus = currentStatus;
             FloodStatusHelper.saveLastStatus(this, lastStatus);
-            FloodStatusHelper.saveLastNotifiedStatusForStation(this, selectedStationId, lastNotifiedStatus);
+            FloodStatusHelper.saveLastNotifiedStatusForStation(this, alertStationId, lastNotifiedStatus);
 
         } else {
-            // Water level returned to SAFE (<= 50.0 cm)
-            // STOP & RESET danger-only alerts
+            // SAFE (<= 50.0 cm)
             stopSoundAlert();
             FlashlightHelper.stopFlashAlert(this);
             stopVibration();
@@ -394,18 +352,18 @@ public class FloodMonitorService extends Service {
                 String title = "FLOOD CLEAR ADVISORY: " + stationName;
                 String message = "Water level at " + stationName + " has returned to SAFE range (" + String.format(java.util.Locale.getDefault(), "%.1f", level) + " cm).";
                 sendClearNotification(title, message, ALERT_NOTIFICATION_ID);
-                NotificationDeduplicator.markWaterLevelDelivered(this, selectedStationId, currentStatus, level);
-            } else if (statusChanged || !NotificationDeduplicator.isDuplicateWaterLevel(this, selectedStationId, currentStatus, level)) {
+                NotificationDeduplicator.markWaterLevelDelivered(this, alertStationId, currentStatus, level);
+            } else if (statusChanged || !NotificationDeduplicator.isDuplicateWaterLevel(this, alertStationId, currentStatus, level)) {
                 String title = "FLOOD ADVISORY: " + stationName;
                 String message = "Water level at " + stationName + " is in SAFE range (" + String.format(java.util.Locale.getDefault(), "%.1f", level) + " cm).";
                 sendClearNotification(title, message, ALERT_NOTIFICATION_ID);
-                NotificationDeduplicator.markWaterLevelDelivered(this, selectedStationId, currentStatus, level);
+                NotificationDeduplicator.markWaterLevelDelivered(this, alertStationId, currentStatus, level);
             }
 
             lastNotifiedStatus = currentStatus;
             lastStatus = currentStatus;
             FloodStatusHelper.saveLastStatus(this, lastStatus);
-            FloodStatusHelper.saveLastNotifiedStatusForStation(this, selectedStationId, lastNotifiedStatus);
+            FloodStatusHelper.saveLastNotifiedStatusForStation(this, alertStationId, lastNotifiedStatus);
         }
     }
 
@@ -425,7 +383,6 @@ public class FloodMonitorService extends Service {
         PendingIntent pendingIntent = PendingIntent.getActivity(this, notificationId, notificationIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        // Intent to stop vibration and alarm
         Intent stopVibeIntent = new Intent(this, FloodMonitorService.class);
         stopVibeIntent.setAction("STOP_VIBRATION");
         PendingIntent stopVibePending = PendingIntent.getService(this, notificationId + 100, stopVibeIntent, PendingIntent.FLAG_IMMUTABLE);
@@ -501,22 +458,20 @@ public class FloodMonitorService extends Service {
             Vibrator v = getVibratorService();
             if (v == null || !v.hasVibrator()) return;
 
-            v.cancel(); // Stop current vibe
+            v.cancel();
 
             if (isCritical) {
-                // Pattern for DANGER/CRITICAL: ~7 seconds total with ALARM audio attributes
                 long[] pattern = {0, 1000, 500, 1000, 500, 1000, 500, 1000, 500, 1000};
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    android.media.AudioAttributes audioAttributes = new android.media.AudioAttributes.Builder()
-                            .setUsage(android.media.AudioAttributes.USAGE_ALARM)
-                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build();
                     v.vibrate(VibrationEffect.createWaveform(pattern, -1), audioAttributes);
                 } else {
                     v.vibrate(pattern, -1);
                 }
             } else {
-                // Short pulse for WARNING
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     v.vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE));
                 } else {
@@ -540,7 +495,7 @@ public class FloodMonitorService extends Service {
     private void triggerSoundAlert() {
         try {
             stopSoundAlert();
-            alertMediaPlayer = MediaPlayer.create(this, R.raw.whistle);
+            alertMediaPlayer = MediaPlayer.create(this, com.example.mainpage.R.raw.whistle);
             if (alertMediaPlayer == null) {
                 Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
                 if (alarmUri == null) alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
@@ -557,7 +512,6 @@ public class FloodMonitorService extends Service {
                 alertMediaPlayer.setLooping(true);
                 alertMediaPlayer.start();
 
-                // Automatically stop sound after exactly 5 seconds
                 soundHandler.removeCallbacksAndMessages(null);
                 soundHandler.postDelayed(this::stopSoundAlert, SOUND_DURATION_MS);
             }
@@ -608,23 +562,20 @@ public class FloodMonitorService extends Service {
                 }
             }
             
-            // Save station info to SharedPreferences
             FloodStatusHelper.saveSelectedStation(this, selectedStationId, selectedStationName);
 
-            // Update foreground notification
-            updateForegroundNotification(lastStatus != null ? lastStatus : "SAFE");
+            updateForegroundNotification(lastStatus != null ? lastStatus : "NO DATA");
 
-            if (needsRestart || monitorListener == null) {
+            if (needsRestart || currentFeed == null) {
                 startMonitoring();
             }
         } else {
-            // Restarted by OS with null intent
             selectedStationId = FloodStatusHelper.getSavedStationId(this);
             selectedStationName = FloodStatusHelper.getSavedStationName(this);
             currentMunicipality = FloodStatusHelper.getSavedMunicipality(this);
             lastStatus = FloodStatusHelper.getSavedLastStatus(this);
             lastNotifiedStatus = FloodStatusHelper.getSavedLastNotifiedStatusForStation(this, selectedStationId);
-            if (monitorListener == null) {
+            if (currentFeed == null) {
                 startMonitoring();
             }
         }
@@ -633,9 +584,7 @@ public class FloodMonitorService extends Service {
 
     @Override
     public void onDestroy() {
-        if (monitorListener != null && activeServiceRef != null) {
-            activeServiceRef.removeEventListener(monitorListener);
-        }
+        if (currentFeed != null) currentFeed.close();
         if (weatherHandler != null) {
             weatherHandler.removeCallbacksAndMessages(null);
         }

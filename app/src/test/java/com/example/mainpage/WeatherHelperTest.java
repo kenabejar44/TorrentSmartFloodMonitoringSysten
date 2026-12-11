@@ -3,6 +3,8 @@ package com.example.mainpage;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
+import com.example.mainpage.helpers.WeatherHelper;
+
 public class WeatherHelperTest {
 
     @Test

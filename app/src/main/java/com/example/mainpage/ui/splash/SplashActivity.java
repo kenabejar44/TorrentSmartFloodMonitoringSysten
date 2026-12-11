@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.ui.splash;
 
 import android.content.Context;
 import android.content.Intent;
@@ -8,7 +8,15 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.example.mainpage.R;
+import com.example.mainpage.helpers.SafeAreaHelper;
+import com.example.mainpage.services.FloodMonitorService;
+import com.example.mainpage.ui.dashboard.MainActivity;
 
+/**
+ * Splash Screen Activity displaying application branding on startup
+ * while initializing background monitoring services.
+ */
 public class SplashActivity extends AppCompatActivity {
 
     private Handler handler;
@@ -21,7 +29,6 @@ public class SplashActivity extends AppCompatActivity {
 
         SafeAreaHelper.applyToRoot(this);
 
-        // Ensure background monitoring service is started on app launch
         Intent serviceIntent = new Intent(this, FloodMonitorService.class);
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             startForegroundService(serviceIntent);

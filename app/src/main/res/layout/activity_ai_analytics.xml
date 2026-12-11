@@ -622,7 +622,7 @@
                     </LinearLayout>
 
                     <!-- Custom Chart View -->
-                    <com.example.mainpage.WaterLevelChartView
+                    <com.example.mainpage.ui.views.WaterLevelChartView
                         android:id="@+id/waterLevelChart"
                         android:layout_width="match_parent"
                         android:layout_height="220dp"

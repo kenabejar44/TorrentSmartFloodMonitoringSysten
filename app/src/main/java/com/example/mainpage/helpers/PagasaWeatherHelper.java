@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.helpers;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +9,7 @@ import android.os.Build;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
+import com.example.mainpage.ui.news.FloodNewsActivity;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -23,6 +24,10 @@ import java.util.Locale;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 
+/**
+ * Standardized Helper for parsing official DOST-PAGASA RSS weather advisories,
+ * bulletin alerts, and issuing deduplicated notifications.
+ */
 public class PagasaWeatherHelper {
 
     private static final String TAG = "PagasaWeatherHelper";

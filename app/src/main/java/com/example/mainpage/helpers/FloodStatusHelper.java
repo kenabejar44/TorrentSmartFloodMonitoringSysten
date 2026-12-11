@@ -1,13 +1,23 @@
-package com.example.mainpage;
+package com.example.mainpage.helpers;
 
 import android.content.Context;
 import android.content.SharedPreferences;
 import androidx.core.content.ContextCompat;
+import com.example.mainpage.R;
 import com.google.firebase.database.DataSnapshot;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
+/**
+ * Shared Utility Helper for Flood Status Classification, Reading Validation,
+ * Preference Storage, Timestamp Freshness, and Station Formatting.
+ *
+ * Threshold Classification:
+ * - SAFE: 50.0 cm and below.
+ * - WARNING: 50.1 cm to 70.0 cm.
+ * - DANGER: Above 70.0 cm.
+ */
 public class FloodStatusHelper {
 
     public static final String PREFS_NAME = "FloodMonitorPrefs";
@@ -17,6 +27,37 @@ public class FloodStatusHelper {
     public static final String KEY_LAST_STATUS = "last_notified_status";
     public static final String KEY_LAST_WEATHER_STATE = "last_notified_weather_state";
     public static final String KEY_LAST_WEATHER_TIME = "last_notified_weather_time";
+    public static final String KEY_LAST_CRITICAL_SOUND_TIME = "last_critical_sound_time";
+    public static final String KEY_LAST_PAGASA_HASH = "last_pagasa_advisory_hash";
+    public static final String KEY_LAST_PAGASA_TITLE = "last_pagasa_advisory_title";
+    public static final String KEY_LAST_PAGASA_TIME = "last_pagasa_advisory_time";
+
+    public static final double SAFE_THRESHOLD = 50.0;
+    public static final double WARNING_THRESHOLD = 70.0;
+    public static final double REFERENCE_HEIGHT = 200.0;
+
+    public static final String STATUS_SAFE = "SAFE";
+    public static final String STATUS_WARNING = "WARNING";
+    public static final String STATUS_DANGER = "DANGER";
+    public static final String STATUS_CRITICAL = "CRITICAL";
+    public static final String STATUS_STALE_DATA = "STALE DATA";
+    public static final String STATUS_NO_DATA = "NO DATA";
+
+    public static final long STALE_DATA_THRESHOLD_MS = 60000L; // One minute without a sensor update
+
+    public static final String TREND_RISING = "Rising";
+    public static final String TREND_FALLING = "Falling";
+    public static final String TREND_STABLE = "Stable";
+
+    public static final String[] STATION_IDS = {
+        "MUN_ALL", "ST001", "ST002", "ST003", "ST004", "ST005", "ST006", "ST007", "ST008", "ST009"
+    };
+
+    public static final String[] STATION_NAMES = {
+        "All Locations", "Putatan", "Alabang", "Bayanan", "Buli", "Cupang", "Poblacion", "Sucat", "Tunasan", "Ayala Alabang"
+    };
+
+    // --- Preferences Handling ---
 
     public static void saveSelectedStation(Context context, String stationId, String stationName) {
         if (context == null) return;
@@ -75,8 +116,6 @@ public class FloodStatusHelper {
         return prefs.getString(KEY_LAST_STATUS + "_" + stationId, null);
     }
 
-    public static final String KEY_LAST_CRITICAL_SOUND_TIME = "last_critical_sound_time";
-
     public static void saveLastCriticalSoundTime(Context context, long timeMs) {
         if (context == null) return;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -113,10 +152,6 @@ public class FloodStatusHelper {
         return prefs.getLong(KEY_LAST_WEATHER_TIME, 0L);
     }
 
-    public static final String KEY_LAST_PAGASA_HASH = "last_pagasa_advisory_hash";
-    public static final String KEY_LAST_PAGASA_TITLE = "last_pagasa_advisory_title";
-    public static final String KEY_LAST_PAGASA_TIME = "last_pagasa_advisory_time";
-
     public static void saveLastPagasaAdvisory(Context context, String hash, String title, long timeMs) {
         if (context == null) return;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -139,6 +174,8 @@ public class FloodStatusHelper {
         return prefs.getString(KEY_LAST_PAGASA_TITLE, "");
     }
 
+    // --- Water Level Parsing & Validation ---
+
     public static double parseWaterLevel(Object rawValue) {
         if (rawValue == null) return Double.NaN;
         if (rawValue instanceof Number) {
@@ -147,7 +184,7 @@ public class FloodStatusHelper {
         }
         if (rawValue instanceof String) {
             String str = ((String) rawValue).trim();
-            if (str.isEmpty()) return Double.NaN;
+            if (str.isEmpty() || "NaN".equalsIgnoreCase(str) || "null".equalsIgnoreCase(str)) return Double.NaN;
             try {
                 return Double.parseDouble(str);
             } catch (NumberFormatException e) {
@@ -180,7 +217,6 @@ public class FloodStatusHelper {
                 if (val != null) return val;
             }
         }
-        // Fallback: If the snapshot itself holds a primitive value (e.g. directly at node)
         Object val = snapshot.getValue();
         if (val instanceof Number || val instanceof String) {
             return val;
@@ -199,7 +235,6 @@ public class FloodStatusHelper {
                 if (val != null) return val;
             }
         }
-        // Fallback: Check direct value if not a map with children
         Object val = snapshot.getValue();
         if (val instanceof Number || val instanceof String) {
             return val;
@@ -245,7 +280,7 @@ public class FloodStatusHelper {
         }
         if (tsObj instanceof String) {
             String str = ((String) tsObj).trim();
-            if (str.isEmpty()) return 0L;
+            if (str.isEmpty() || "Unknown Time".equalsIgnoreCase(str) || "null".equalsIgnoreCase(str)) return 0L;
             try {
                 long val = Long.parseLong(str);
                 if (val > 0 && val < 10000000000L) return val * 1000L;
@@ -269,35 +304,13 @@ public class FloodStatusHelper {
         return 0L;
     }
 
-    public static final double SAFE_THRESHOLD = 50.0;
-    public static final double WARNING_THRESHOLD = 70.0;
-    public static final double REFERENCE_HEIGHT = 200.0;
-
-    public static final String STATUS_SAFE = "SAFE";
-    public static final String STATUS_WARNING = "WARNING";
-    public static final String STATUS_DANGER = "DANGER";
-    public static final String STATUS_CRITICAL = "CRITICAL";
-    public static final String STATUS_STALE_DATA = "STALE DATA";
-    public static final String STATUS_NO_DATA = "NO DATA";
-
-    public static final long STALE_DATA_THRESHOLD_MS = 7200000L; // 2 hours
-
-    public static final String TREND_RISING = "Rising";
-    public static final String TREND_FALLING = "Falling";
-    public static final String TREND_STABLE = "Stable";
-
-    public static final String[] STATION_IDS = {
-        "MUN_ALL", "ST001", "ST002", "ST003", "ST004", "ST005", "ST006", "ST007", "ST008", "ST009"
-    };
-
-    public static final String[] STATION_NAMES = {
-        "All Stations", "Putatan", "Alabang", "Bayanan", "Buli", "Cupang", "Poblacion", "Sucat", "Tunasan", "Ayala Alabang"
-    };
-
     public static boolean isStaleTimestamp(long timestampMillis) {
-        if (timestampMillis <= 0) return true;
-        long diff = System.currentTimeMillis() - timestampMillis;
-        return diff > STALE_DATA_THRESHOLD_MS;
+        return isStaleTimestamp(timestampMillis, System.currentTimeMillis());
+    }
+
+    public static boolean isStaleTimestamp(long timestampMillis, long now) {
+        return timestampMillis <= 0 || now - timestampMillis >= STALE_DATA_THRESHOLD_MS
+                || timestampMillis - now > STALE_DATA_THRESHOLD_MS;
     }
 
     public static boolean isDangerOrCritical(String status) {
@@ -306,6 +319,12 @@ public class FloodStatusHelper {
         return STATUS_DANGER.equals(s) || STATUS_CRITICAL.equals(s) || s.contains("DANG") || s.contains("CRIT");
     }
 
+    /**
+     * Deterministic Flood Status Classification.
+     * - SAFE: <= 50.0 cm
+     * - WARNING: 50.1 cm - 70.0 cm
+     * - DANGER: > 70.0 cm
+     */
     public static String getStatus(double waterLevelCm) {
         if (Double.isNaN(waterLevelCm) || Double.isInfinite(waterLevelCm) || waterLevelCm < 0.0) {
             return STATUS_NO_DATA;
@@ -336,8 +355,8 @@ public class FloodStatusHelper {
             return ContextCompat.getColor(context, R.color.text_secondary);
         }
         String upper = status.trim().toUpperCase(Locale.ROOT);
-        if (upper.contains("STALE")) {
-            return ContextCompat.getColor(context, R.color.warning_orange);
+        if (upper.contains("STALE") || STATUS_NO_DATA.equals(upper) || upper.contains("DISCONNECTED")) {
+            return ContextCompat.getColor(context, R.color.text_secondary);
         } else if (STATUS_SAFE.equals(upper) || upper.contains("SAFE")) {
             return ContextCompat.getColor(context, R.color.safe_green);
         } else if (STATUS_WARNING.equals(upper) || upper.contains("WARN")) {
@@ -360,6 +379,8 @@ public class FloodStatusHelper {
         String upper = status.trim().toUpperCase(Locale.ROOT);
         if (upper.contains("STALE")) {
             return "Sensor data is outdated (> 2 hours old). Current water level is unconfirmed.";
+        } else if (STATUS_NO_DATA.equals(upper) || upper.contains("DISCONNECTED")) {
+            return "Station is currently offline or sensor is disconnected.";
         } else if (STATUS_SAFE.equals(upper) || upper.contains("SAFE")) {
             return "Water level is within safe limit (<= 50.0 cm). No immediate hazard.";
         } else if (STATUS_WARNING.equals(upper) || upper.contains("WARN")) {
@@ -386,6 +407,7 @@ public class FloodStatusHelper {
     }
 
     public static int getTrendColor(Context context, String trend) {
+        if (context == null) return 0;
         if (TREND_RISING.equals(trend)) {
             return ContextCompat.getColor(context, R.color.critical_red);
         } else if (TREND_FALLING.equals(trend)) {

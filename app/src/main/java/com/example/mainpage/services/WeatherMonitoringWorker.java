@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.services;
 
 import android.content.Context;
 import android.util.Log;
@@ -7,10 +7,19 @@ import androidx.annotation.NonNull;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
+import com.example.mainpage.BuildConfig;
+import com.example.mainpage.helpers.FloodStatusHelper;
+import com.example.mainpage.helpers.PagasaWeatherHelper;
+import com.example.mainpage.helpers.WeatherHelper;
+import com.example.mainpage.ui.dashboard.MainActivity;
+
 import retrofit2.Response;
 import retrofit2.Retrofit;
 import retrofit2.converter.gson.GsonConverterFactory;
 
+/**
+ * Background WorkManager job for periodic weather checking and PAGASA advisory fetching.
+ */
 public class WeatherMonitoringWorker extends Worker {
 
     public static final String WORK_NAME = "WeatherMonitoringWorkerJob";

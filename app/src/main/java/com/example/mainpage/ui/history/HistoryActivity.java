@@ -1,4 +1,4 @@
-package com.example.mainpage;
+package com.example.mainpage.ui.history;
 
 import android.os.Bundle;
 import android.util.Log;
@@ -13,17 +13,31 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+
+import com.example.mainpage.R;
+import com.example.mainpage.data.model.HistoryRecord;
+import com.example.mainpage.data.StationFeed;
+import com.example.mainpage.helpers.FloodStatusHelper;
+import com.example.mainpage.helpers.SafeAreaHelper;
+import com.example.mainpage.services.FloodMonitorService;
+
 import com.google.firebase.database.DataSnapshot;
-import com.google.firebase.database.DatabaseError;
 import com.google.firebase.database.DatabaseReference;
 import com.google.firebase.database.FirebaseDatabase;
-import com.google.firebase.database.ValueEventListener;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
+/**
+ * Station History Activity displaying historical water-level logs, peak levels,
+ * timestamp filtering, and multi-station ("All Locations") history view.
+ * Strictly excludes corrupt records with invalid timestamps, NaNs, or Unknown Time.
+ */
 public class HistoryActivity extends AppCompatActivity {
+
+    private static final String TAG = "HistoryActivity";
 
     private RecyclerView historyRecyclerView;
     private HistoryAdapter adapter;
@@ -35,8 +49,7 @@ public class HistoryActivity extends AppCompatActivity {
     private Button btnFilterAll, btnFilter6h, btnFilter12h, btnFilter24h, btnRetryHistory;
 
     private DatabaseReference databaseRef;
-    private DatabaseReference activeHistoryRef;
-    private ValueEventListener historyListener;
+    private StationFeed historyFeed;
     private final String DB_URL = "https://finalfirebase-45c72-default-rtdb.firebaseio.com";
     private String stationId = "ST001";
     private int selectedTimeRangeHours = 0; // 0 = All
@@ -154,7 +167,6 @@ public class HistoryActivity extends AppCompatActivity {
             stationId = stationIds[which];
             FloodStatusHelper.saveSelectedStation(this, stationId, displayNames[which]);
             
-            // Notify service about station change
             android.content.Intent serviceIntent = new android.content.Intent(this, FloodMonitorService.class);
             serviceIntent.putExtra("station_id", stationId);
             serviceIntent.putExtra("station_name", displayNames[which]);
@@ -170,74 +182,52 @@ public class HistoryActivity extends AppCompatActivity {
         builder.show();
     }
 
+    /**
+     * Parses a DataSnapshot into a HistoryRecord.
+     * Rejects records with invalid timestamps or NaN water levels.
+     */
     private HistoryRecord parseHistoryRecord(DataSnapshot data, String defaultStationName) {
+        Object val = FloodStatusHelper.getWaterLevelValueFromSnapshot(data);
+        if (!FloodStatusHelper.isValidWaterLevelReading(val)) {
+            return null; // Reject NaN, non-numeric, or missing readings
+        }
+
+        Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(data);
+        long timeMs = FloodStatusHelper.parseTimestampToMillis(tsObj);
+        long now = System.currentTimeMillis();
+
+        if (timeMs <= 0 || timeMs > now + 60000L) {
+            return null; // Reject missing, zero, or future invalid timestamps
+        }
+
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.getDefault());
+        String formattedTs = sdf.format(new java.util.Date(timeMs));
+
         HistoryRecord record = new HistoryRecord();
         record.stationName = defaultStationName;
-        
-        Object tsObj = FloodStatusHelper.getTimestampValueFromSnapshot(data);
-        record.timeMillis = FloodStatusHelper.parseTimestampToMillis(tsObj);
-        if (record.timeMillis > 0) {
-            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.getDefault());
-            record.Timestamp = sdf.format(new java.util.Date(record.timeMillis));
-        } else if (tsObj instanceof String) {
-            record.Timestamp = (String) tsObj;
-        } else {
-            record.Timestamp = "Unknown Time";
-        }
-        record.WaterLevel = FloodStatusHelper.getWaterLevelValueFromSnapshot(data);
+        record.timeMillis = timeMs;
+        record.Timestamp = formattedTs;
+        record.WaterLevel = val;
         record.Status = FloodStatusHelper.getStatusFromSnapshot(data);
+
         return record;
     }
 
     private void loadHistoryData() {
-        boolean isCityWide = "MUN_ALL".equals(stationId);
-        
-        if (historyListener != null && activeHistoryRef != null) {
-            activeHistoryRef.removeEventListener(historyListener);
-        }
-
-        historyListener = new ValueEventListener() {
-            @Override
-            public void onDataChange(@NonNull DataSnapshot snapshot) {
-                if (isFinishing() || isDestroyed()) return;
-                rawRecordList.clear();
-                
-                if (isCityWide) {
-                    for (DataSnapshot stationSnap : snapshot.getChildren()) {
-                        String stId = stationSnap.getKey();
-                        String stName = FloodStatusHelper.getStationDisplayName(stId);
-                        DataSnapshot histSnap = stationSnap.child("History");
-                        if (histSnap.exists()) {
-                            for (DataSnapshot recordSnap : histSnap.getChildren()) {
-                                rawRecordList.add(parseHistoryRecord(recordSnap, stName));
-                            }
-                        }
-                    }
-                } else {
-                    String stName = FloodStatusHelper.getStationDisplayName(stationId);
-                    for (DataSnapshot recordSnap : snapshot.getChildren()) {
-                        rawRecordList.add(parseHistoryRecord(recordSnap, stName));
-                    }
+        if (historyFeed != null) historyFeed.close();
+        historyFeed = StationFeed.history(databaseRef, stationId, byStation -> {
+            if (isFinishing() || isDestroyed()) return;
+            rawRecordList.clear();
+            byStation.forEach((id, history) -> {
+                String name = FloodStatusHelper.getStationDisplayName(id);
+                for (DataSnapshot snapshot : history.getChildren()) {
+                    HistoryRecord record = parseHistoryRecord(snapshot, name);
+                    if (record != null) rawRecordList.add(record);
                 }
-
-                Collections.sort(rawRecordList, (a, b) -> Long.compare(b.timeMillis, a.timeMillis));
-                applyTimeRangeFilter();
-            }
-
-            @Override
-            public void onCancelled(@NonNull DatabaseError error) {
-                if (isFinishing() || isDestroyed()) return;
-                Log.e("HISTORY_DEBUG", "Database Error: " + error.getMessage());
-                showEmptyState(true);
-            }
-        };
-
-        if (isCityWide) {
-            activeHistoryRef = databaseRef.child("FloodMonitoringSystem").child("Stations");
-        } else {
-            activeHistoryRef = databaseRef.child("FloodMonitoringSystem").child("Stations").child(stationId).child("History");
-        }
-        activeHistoryRef.addValueEventListener(historyListener);
+            });
+            Collections.sort(rawRecordList, (a, b) -> Long.compare(b.timeMillis, a.timeMillis));
+            applyTimeRangeFilter();
+        });
     }
 
     private void applyTimeRangeFilter() {
@@ -278,28 +268,9 @@ public class HistoryActivity extends AppCompatActivity {
         }
     }
 
-    // Model Class
-    public static class HistoryRecord {
-        public String Timestamp;
-        public Object WaterLevel;
-        public String Status;
-        public long timeMillis = 0;
-        public String stationName = "";
-
-        public HistoryRecord() {}
-
-        public double getLevel() {
-            return FloodStatusHelper.parseWaterLevel(WaterLevel);
-        }
-
-        public String getStatus() {
-            return FloodStatusHelper.getStatus(getLevel());
-        }
-    }
-
     // Adapter Class
     private class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.ViewHolder> {
-        private List<HistoryRecord> records;
+        private final List<HistoryRecord> records;
 
         public HistoryAdapter(List<HistoryRecord> records) {
             this.records = records;
@@ -336,8 +307,7 @@ public class HistoryActivity extends AppCompatActivity {
             holder.txtDate.setText(datePart);
             holder.txtTime.setText(timePart);
 
-            // Status Indicator & Badge
-            String status = record.getStatus();
+            String status = record.getCalculatedStatus();
             int color = FloodStatusHelper.getStatusColorForStatus(holder.itemView.getContext(), status);
 
             if (holder.txtStatusBadge != null) {
@@ -371,9 +341,7 @@ public class HistoryActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        if (historyListener != null && activeHistoryRef != null) {
-            activeHistoryRef.removeEventListener(historyListener);
-        }
+        if (historyFeed != null) historyFeed.close();
         super.onDestroy();
     }
 }

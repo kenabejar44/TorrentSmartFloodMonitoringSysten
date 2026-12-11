@@ -3,6 +3,8 @@ package com.example.mainpage;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
+import com.example.mainpage.helpers.FloodStatusHelper;
+
 public class FloodStatusHelperTest {
 
     @Test
@@ -47,7 +49,7 @@ public class FloodStatusHelperTest {
     public void testGetStationDisplayName() {
         assertEquals("Putatan", FloodStatusHelper.getStationDisplayName("ST001"));
         assertEquals("Alabang", FloodStatusHelper.getStationDisplayName("ST002"));
-        assertEquals("All Stations", FloodStatusHelper.getStationDisplayName("MUN_ALL"));
+        assertEquals("All Locations", FloodStatusHelper.getStationDisplayName("MUN_ALL"));
         assertEquals("ST999", FloodStatusHelper.getStationDisplayName("ST999"));
     }
 
@@ -56,5 +58,16 @@ public class FloodStatusHelperTest {
         assertEquals("Last Updated: Jul 27, 2024 10:00 AM", FloodStatusHelper.formatFreshness("Jul 27, 2024 10:00 AM"));
         assertEquals("Data Freshness: Unknown", FloodStatusHelper.formatFreshness(""));
         assertEquals("Data Freshness: Unknown", FloodStatusHelper.formatFreshness(null));
+    }
+
+    @Test
+    public void testCurrentReadingFreshnessBoundaryAndInvalidTimestamps() {
+        long now = 1_800_000_000_000L;
+        long timeout = FloodStatusHelper.STALE_DATA_THRESHOLD_MS;
+        assertFalse(FloodStatusHelper.isStaleTimestamp(now - timeout + 1, now));
+        assertTrue(FloodStatusHelper.isStaleTimestamp(now - timeout, now));
+        assertTrue(FloodStatusHelper.isStaleTimestamp(0, now));
+        assertTrue(FloodStatusHelper.isStaleTimestamp(now + timeout + 1, now));
+        assertFalse(FloodStatusHelper.isStaleTimestamp(now + 500, now));
     }
 }
