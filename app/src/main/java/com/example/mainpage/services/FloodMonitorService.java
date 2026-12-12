@@ -583,6 +583,11 @@ public class FloodMonitorService extends Service {
     }
 
     @Override
+    public void onTimeout(int startId, int fgsType) {
+        stopSelf();
+    }
+
+    @Override
     public void onDestroy() {
         if (currentFeed != null) currentFeed.close();
         if (weatherHandler != null) {
@@ -597,6 +602,10 @@ public class FloodMonitorService extends Service {
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            super.onTaskRemoved(rootIntent);
+            return;
+        }
         try {
             Intent restartServiceIntent = new Intent(getApplicationContext(), this.getClass());
             restartServiceIntent.setPackage(getPackageName());

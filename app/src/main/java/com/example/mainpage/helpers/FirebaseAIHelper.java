@@ -158,23 +158,21 @@ public class FirebaseAIHelper {
             callback.onError(new Exception("AI Model not initialized or unavailable on free tier"));
             return;
         }
-        String trend = currentLevel > pastLevel ? "increasing" : (currentLevel < pastLevel ? "decreasing" : "stable");
-        double diff = Math.abs(currentLevel - pastLevel);
+        String pastReading = pastLevel >= 0
+                ? String.format(Locale.ROOT, "%.1f cm", pastLevel) : "unavailable";
 
         String locationContext = "Muntinlupa City (Station: " + stationName + ")";
 
         String prompt = String.format(Locale.getDefault(),
-            "Act as a flood management AI Expert. Perform an AI Assessment & Prediction for %s:\n" +
-            "DATA HISTORY & TREND:\n" +
+            "Provide contextual flood preparedness guidance for %s:\n" +
             "- Current Water Level: %.1f cm\n" +
-            "- Past Level (1 hour ago): %.1f cm\n" +
-            "- Trend: %s by %.1f cm\n\n" +
+            "- Historical level (at least one hour old): %s\n\n" +
             "TASKS:\n" +
-            "Return a JSON object with two keys: \"prediction\" (a detailed summary and 3-6 hour prediction) and \"recommendation\" (actionable safety advice).\n" +
+            "Return a JSON object with the key \"recommendation\" for actionable safety advice. Avoid generating forecasts, inventing readings, or issuing official warnings.\n" +
             "IMPORTANT: Focus on Muntinlupa City generalized assessment (covering all 9 barangays). Do not confuse with neighboring cities unless relevant to flood flow.\n" +
             "Do NOT include any emoji characters in the response.\n" +
             "Keep response professional and data-driven. Maximum 100 words.",
-            locationContext, currentLevel, pastLevel, trend, diff
+            locationContext, currentLevel, pastReading
         );
 
         Content content = new Content.Builder()

@@ -26,7 +26,7 @@ This document explains the technical architecture, data pipeline, and component 
                                                         |  (Foreground Service)   |
                                                         +-------------------------+
                                                                      |
-                                                        Local Broadcast / LiveData
+                                                        Direct station leaf listeners
                                                                      v
                                                         +-------------------------+
                                                         |  UI Layer (Dashboard,   |
@@ -54,10 +54,10 @@ This document explains the technical architecture, data pipeline, and component 
 - **`HistoryRecord`**: Model for historical logs with strict validation methods rejecting NaNs, corrupt values, or invalid timestamps.
 
 #### 2. Service Layer (`com.example.mainpage.services`)
-- **`FloodMonitorService`**: Persistent Android Foreground Service monitoring active station nodes. Evaluates thresholds, triggers audio whistle alarms, vibration waveforms, and flashlight strobe alerts on DANGER transitions.
+- **`FloodMonitorService`**: Android `dataSync` foreground service monitoring the selected station or highest fresh reading across known stations. It evaluates thresholds and triggers local danger alerts. Android 15 enforces a background runtime limit.
 - **`MyFirebaseMessagingService`**: Handles FCM push notifications for critical alerts, DOST-PAGASA advisories, and weather warnings.
 - **`WeatherMonitoringWorker`**: WorkManager job executing periodic background weather updates and RSS feed checks.
-- **`BootReceiver`**: Ensures services automatically restart after device reboot or app updates.
+- **`BootReceiver`**: Schedules weather work and requests a monitoring restart where the platform allows it. On Android 15 or later, opening the app starts the live service after reboot.
 
 #### 3. Helpers & Logic Layer (`com.example.mainpage.helpers`)
 - **`FloodStatusHelper`**: Single source of truth for flood thresholds ($\le 50$ cm SAFE, $50.1-70$ cm WARNING, $>70$ cm DANGER), reading validation, timestamp freshness checks, and SharedPreferences storage.
@@ -69,7 +69,7 @@ This document explains the technical architecture, data pipeline, and component 
 
 #### 4. UI Layer (`com.example.mainpage.ui.*`)
 - **`ui.dashboard.MainActivity`**: Primary dashboard displaying water level gauges, wave animation, AI advice, and drawer navigation.
-- **`ui.analytics.AIAnalyticsActivity`**: Linear regression trend forecasting and Gemini contextual recommendations.
+- **`ui.analytics.AIAnalyticsActivity`**: Linear regression uses recent distinct timestamps from the selected source. Gemini advice supplements local guidance. Offline and insufficient-history states suspend forecasting.
 - **`ui.history.HistoryActivity`**: Filterable historical readings list and summary metrics.
 - **`ui.evacuation.EvacuationActivity`**: GPS-sorted evacuation centers with distance metrics and Google Maps intent integration.
 - **`ui.hotlines.HotlinesActivity`**: Clickable emergency hotlines triggering device dialer (`ACTION_DIAL`).
@@ -82,5 +82,5 @@ This document explains the technical architecture, data pipeline, and component 
 
 1. **SAFE ($\le 50.0$ cm)**: Green UI styling, normal monitoring mode, silence any active alarms.
 2. **WARNING ($50.1 - 70.0$ cm)**: Orange UI styling, warning notification issued, stop danger-only alarms (flashlight/whistle).
-3. **DANGER ($> 70.0$ cm)**: Red UI styling, triggers 5-second whistle alarm sound, 7-second vibration pattern, flashlight strobe pulses, and FCM high-priority push alert.
+3. **DANGER ($> 70.0$ cm)**: Red UI styling and local sound, vibration, and flashlight alerts. FCM delivery is a separate path that needs an external sender.
 4. **NO DATA / Offline**: Gray UI styling, wave animation set to neutral gray, AI Safety Advisor displays explicit offline notice.

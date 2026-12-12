@@ -40,6 +40,10 @@ public class WeatherMonitoringWorker extends Worker {
                 Log.w("WeatherMonitoringWorker", "PAGASA advisory check note: " + t.getMessage());
             }
 
+            if (BuildConfig.WEATHER_API_KEY.trim().isEmpty()) {
+                return Result.success();
+            }
+
             // 2. OPENWEATHERMAP-SUPPORTED: Fetch supplementary numerical measurements
             String stationName = FloodStatusHelper.getSavedStationName(context);
 
@@ -53,6 +57,10 @@ public class WeatherMonitoringWorker extends Worker {
             double lon = 121.0445;
 
             Response<MainActivity.WeatherResponse> response = service.getCurrentWeatherByCoords(lat, lon, BuildConfig.WEATHER_API_KEY, "metric").execute();
+            if (response.code() == 401 || response.code() == 403) {
+                Log.w("WeatherMonitoringWorker", "OpenWeatherMap credentials rejected");
+                return Result.success();
+            }
             if (response.isSuccessful() && response.body() != null) {
                 MainActivity.WeatherResponse weather = response.body();
                 if (weather.weather != null && weather.weather.length > 0 && weather.main != null) {

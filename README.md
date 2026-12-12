@@ -32,7 +32,7 @@ Torrent provides real-time water-level tracking, threshold-based emergency notif
 
 ## 3. Technology Stack & Dependencies
 
-- **Platform**: Android SDK 35 (Android 15), Java 17
+- **Platform**: Android SDK 36 to compile, target SDK 35, minimum SDK 24, JDK 21 for Gradle, Java 11 source level
 - **Database & Backend**: Firebase Realtime Database, Firebase App Check, Firebase Cloud Messaging (FCM), Firebase Auth
 - **AI Engine**: Google Gemini API via `com.google.firebase:firebase-ai` (Free Tier)
 - **Hardware/IoT**: Arduino Uno R3 (HC-SR04 Ultrasonic Sensor), ESP8266 ESP-12E NodeMCU
@@ -96,8 +96,13 @@ com.example.mainpage/
 
 ## 5. Firebase Realtime Database Structure
 
+The Android app and ESP8266 target `finalfirebase-45c72`. Android reads individual station leaves with Firebase Anonymous Auth. The ESP8266 signs in with its dedicated email/password account. The station registry lives at the database root.
+
 ```json
 {
+  "AuthorizedStations": {
+    "ST001": { "uid": "<UID of the ST001 Firebase Authentication user>" }
+  },
   "FloodMonitoringSystem": {
     "Stations": {
       "ST001": {
@@ -133,7 +138,7 @@ All screens derive status strictly via `FloodStatusHelper.getStatus(double water
 | $50.1 - 70.0$ cm | **WARNING** | Orange (`#F39C12`) | Prepare emergency kits, stay alert |
 | $> 70.0$ cm | **DANGER** | Red (`#E74C3C`) | Evacuate low-lying areas immediately |
 | Missing / Invalid | **NO DATA** | Gray (`#808080`) | Station offline / sensor disconnected |
-| Timestamp > 2 hrs old | **STALE DATA** | Gray (`#808080`) | Outdated reading |
+| Timestamp at least 60 seconds old | **NO DATA** | Gray (`#808080`) | Outdated live reading |
 
 ---
 
@@ -163,9 +168,24 @@ All screens derive status strictly via `FloodStatusHelper.getStatus(double water
 2. **Open in Android Studio**: Open the project folder in Android Studio Ladybug (or newer).
 3. **Configure `secrets.properties`**: Create a `secrets.properties` file in the project root:
    ```properties
-   WEATHER_API_KEY="YOUR_OPENWEATHERMAP_API_KEY"
+   WEATHER_API_KEY=YOUR_OPENWEATHERMAP_API_KEY
    ```
 4. **Firebase Configuration**: Ensure `google-services.json` is present in the `app/` directory.
+
+### Station firmware
+
+Build the Uno sketch for Arduino Uno with `LiquidCrystal_I2C`. Build the ESP8266 sketch for the actual board with the ESP8266 Arduino core and `Firebase_ESP_Client`. Create or update the ignored file `ESP8266/FirebaseCommunication/esp12e/station_secrets.h` locally:
+
+```cpp
+#define WIFI_SSID "..."
+#define WIFI_PASSWORD "..."
+#define STATION_PASSWORD "..."
+#define FIREBASE_API_KEY "..."
+```
+
+Use the API key for `finalfirebase-45c72` and the password for the existing `ST001@station.local` account. Enable the Email/Password and Anonymous Firebase Auth providers for their respective clients. Confirm that `/AuthorizedStations/ST001/uid` matches the Firebase Auth UID exactly. `ST001` is the Putatan station.
+
+The checked-in rules are a candidate update that requires the mapped UID for each station writer, with the existing admin exception. Before deployment, verify mappings for every active writer, back up live rules and affected paths, and test equivalent allow and deny cases in the emulator. Firebase App Check enforcement is separate from Firebase Authentication. The ESP8266 sketch has no App Check token integration.
 
 ---
 
@@ -197,11 +217,14 @@ The application requires location permissions to automatically detect the user's
 - **Offline Functionality**: Evacuation centers, landmarks, local safety rules, emergency hotlines, and rule-based advisories work without internet connection.
 - **Google Maps Navigation**: Requires active mobile data or pre-downloaded offline Google Maps data to compute turn-by-turn driving directions.
 - **Gemini AI**: Requires active internet connectivity; automatically falls back to local rule-based analysis when offline.
+- **Forecast availability**: Analytics needs at least two recent readings with distinct timestamps. The live classification and local guidance remain available with a single fresh reading.
+- **Background alerts**: On Android 15 or later, open the app after reboot to start the live monitoring service. Android limits the `dataSync` service to six background hours per 24-hour window. FCM background delivery requires a configured sender.
+- **Shelter data**: The bundled directory remains available offline. Confirm shelter activation, addresses, and access routes with Muntinlupa DDRM.
 
 ---
 
 ## 12. Troubleshooting
 
-- **No Water Level Data Shown**: Verify ESP8266 Wi-Fi connection and check if `/FloodMonitoringSystem/Stations/ST001/Current` node exists in Firebase RTDB.
+- **No Water Level Data Shown**: Check the ESP8266 serial log for configuration, Wi-Fi, Firebase readiness, and write errors. Confirm a real sensor frame reaches the ESP8266 at 9600 baud, the Auth UID matches the root registry entry, and `/FloodMonitoringSystem/Stations/ST001/Current/Timestamp` advances. Check RTDB App Check enforcement and API key restrictions if authentication succeeds and writes fail.
 - **Location Permission Denied**: The app will default to listing shelters grouped by Barangay without distance metrics.
 - **DND Sound Alerts Blocked**: Grant "Notification Policy Access" in Android Settings -> Special App Access -> Do Not Disturb Access.

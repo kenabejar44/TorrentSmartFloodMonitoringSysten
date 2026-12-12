@@ -6,6 +6,7 @@ import androidx.core.content.ContextCompat;
 import com.example.mainpage.R;
 import com.google.firebase.database.DataSnapshot;
 import java.text.SimpleDateFormat;
+import java.text.ParsePosition;
 import java.util.Date;
 import java.util.Locale;
 
@@ -294,11 +295,11 @@ public class FloodStatusHelper {
                 "yyyy-MM-dd'T'HH:mm:ss"
             };
             for (String fmt : formats) {
-                try {
-                    SimpleDateFormat sdf = new SimpleDateFormat(fmt, Locale.getDefault());
-                    Date d = sdf.parse(str);
-                    if (d != null) return d.getTime();
-                } catch (Exception ignored) {}
+                SimpleDateFormat sdf = new SimpleDateFormat(fmt, Locale.getDefault());
+                sdf.setLenient(false);
+                ParsePosition position = new ParsePosition(0);
+                Date date = sdf.parse(str, position);
+                if (date != null && position.getIndex() == str.length()) return date.getTime();
             }
         }
         return 0L;

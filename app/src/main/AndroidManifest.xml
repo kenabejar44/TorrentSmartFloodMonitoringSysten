@@ -48,7 +48,7 @@
 
         <activity
             android:name=".ui.dashboard.MainActivity"
-            android:exported="true"
+            android:exported="false"
             android:configChanges="uiMode|colorMode|orientation|screenSize">
         </activity>
         <activity android:name=".ui.hotlines.HotlinesActivity" android:label="Emergency Hotlines" android:exported="false" android:configChanges="uiMode|colorMode|orientation|screenSize" />

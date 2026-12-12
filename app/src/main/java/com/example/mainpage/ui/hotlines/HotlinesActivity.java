@@ -60,7 +60,7 @@ public class HotlinesActivity extends AppCompatActivity {
 
     private List<HotlineItem> getSampleHotlines() {
         List<HotlineItem> items = new ArrayList<>();
-        items.add(new HotlineItem("Muntinlupa Emergency Hotline", "137-135"));
+        items.add(new HotlineItem("Muntinlupa Emergency Hotline", "137-175"));
         items.add(new HotlineItem("Muntinlupa Emergency Landline", "(02) 8373-5165"));
         items.add(new HotlineItem("Muntinlupa Hotline Smart", "09215427123"));
         items.add(new HotlineItem("Muntinlupa Hotline Globe", "09272579322"));

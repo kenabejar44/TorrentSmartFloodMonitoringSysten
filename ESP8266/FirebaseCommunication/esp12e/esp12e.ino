@@ -3,21 +3,24 @@
 // Create station_secrets.h beside this sketch to supply the deployment credentials.
 #if __has_include("station_secrets.h")
 #include "station_secrets.h"
-#else
-#define WIFI_SSID "YOUR_WIFI_SSID"
-#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
-#define STATION_PASSWORD "YOUR_STATION_PASSWORD"
+#endif
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#endif
+#ifndef WIFI_PASSWORD
+#define WIFI_PASSWORD ""
+#endif
+#ifndef STATION_PASSWORD
+#define STATION_PASSWORD ""
+#endif
+#ifndef FIREBASE_API_KEY
+#define FIREBASE_API_KEY ""
 #endif
 #include <Firebase_ESP_Client.h>
+#include "addons/TokenHelper.h"
 #include <math.h>
 
-#include "addons/TokenHelper.h"
-#include "addons/RTDBHelper.h"
-
-
-
-#define API_KEY "YOUR API KEY"
-#define DATABASE_URL "YOUR DATABASE URL"
+#define DATABASE_URL "https://finalfirebase-45c72-default-rtdb.firebaseio.com"
 
 // Hardware Station Dedicated Credentials (Spark Plan No-Cost Auth)
 #define STATION_EMAIL "ST001@station.local"
@@ -33,6 +36,7 @@ FirebaseConfig config;
 const float MAX_WATER_LEVEL = 200.0;
 const unsigned long HISTORY_INTERVAL = 600000UL;
 unsigned long lastHistorySave = 0;
+bool stationConfigured = false;
 
 bool parseArduinoData(
   String data,
@@ -145,6 +149,13 @@ void setup() {
   Serial.println();
   Serial.println("ESP8266 FLOOD MONITORING SYSTEM");
 
+  stationConfigured = WIFI_SSID[0] != '\0' && STATION_PASSWORD[0] != '\0' &&
+                      FIREBASE_API_KEY[0] != '\0';
+  if (!stationConfigured) {
+    Serial.println("Station configuration missing. Check station_secrets.h.");
+    return;
+  }
+
   // WIFI CONFIGURATION & NON-BLOCKING INITIALIZATION
   WiFi.mode(WIFI_STA);
   WiFi.begin(
@@ -171,8 +182,9 @@ void setup() {
   }
 
   // FIREBASE CONFIGURATION & STATION AUTHENTICATION
-  config.api_key = API_KEY;
+  config.api_key = FIREBASE_API_KEY;
   config.database_url = DATABASE_URL;
+  config.token_status_callback = tokenStatusCallback;
 
   // Station Node Specific Auth (Firebase Auth Spark Free Tier)
   auth.user.email = STATION_EMAIL;
@@ -190,12 +202,20 @@ void setup() {
 }
 
 void loop() {
+  if (!stationConfigured) {
+    delay(1000);
+    return;
+  }
+
   // RETRYABLE WIFI RECONNECTION
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.reconnect();
     delay(1000);
     return;
   }
+
+  // Let the Firebase client advance authentication even while serial is idle.
+  const bool firebaseReady = Firebase.ready();
 
   // CHECK SERIAL DATA
   if (!Serial.available()) {
@@ -233,7 +253,7 @@ void loop() {
   Serial.println(status);
 
   // CHECK FIREBASE
-  if (!Firebase.ready()) {
+  if (!firebaseReady) {
     Serial.println("FIREBASE NOT READY");
     return;
   }
@@ -277,14 +297,8 @@ void loop() {
     Serial.println(fbdo.errorReason());
   }
 
-  // SAVE NEW DANGER EVENT TO HISTORY
-  if (newDangerEvent && currentUpdated) {
-    Serial.println("NEW DANGER EVENT!");
-    saveHistory(waterLevel, "DANGER");
-  }
-
-  // SAVE REGULAR HISTORY EVERY 10 MINUTES
-  if (millis() - lastHistorySave >= HISTORY_INTERVAL) {
+  // A danger transition also satisfies a periodic history save due on the same frame.
+  if (currentUpdated && (newDangerEvent || millis() - lastHistorySave >= HISTORY_INTERVAL)) {
     if (saveHistory(waterLevel, status)) {
       lastHistorySave = millis();
     }

@@ -20,4 +20,9 @@
     <string name="drawer_subtitle">Flood Monitoring System</string>
     <string name="menu_flood_news">Flood News</string>
     <string name="menu_weather_forecast">Weather Forecast</string>
+    <string name="pagasa_certificate_error">A secure connection to PAGASA could not be verified. Check your device date and time, then retry or open PAGASA in your browser.</string>
+    <string name="pagasa_load_error">Unable to load PAGASA. Check your connection and retry.</string>
+    <string name="pagasa_retry">Retry</string>
+    <string name="pagasa_open_browser">Open PAGASA in browser</string>
+    <string name="pagasa_no_browser">No browser is available.</string>
 </resources>

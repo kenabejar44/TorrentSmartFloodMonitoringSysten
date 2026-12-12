@@ -9,7 +9,7 @@ import com.example.mainpage.helpers.WeatherHelper;
 
 /**
  * BroadcastReceiver triggered on system boot or app update.
- * Automatically restarts background FloodMonitorService and schedules WorkManager jobs.
+ * Schedules background weather work and restarts monitoring where Android permits it.
  */
 public class BootReceiver extends BroadcastReceiver {
     private static final String TAG = "BootReceiver";
@@ -22,16 +22,18 @@ public class BootReceiver extends BroadcastReceiver {
                 "android.intent.action.QUICKBOOT_POWERON".equals(action) ||
                 Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
 
-            Log.d(TAG, "Re-starting FloodMonitorService following system boot or update.");
-            Intent serviceIntent = new Intent(context, FloodMonitorService.class);
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(serviceIntent);
-                } else {
-                    context.startService(serviceIntent);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM
+                    || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                Intent serviceIntent = new Intent(context, FloodMonitorService.class);
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(serviceIntent);
+                    } else {
+                        context.startService(serviceIntent);
+                    }
+                } catch (IllegalStateException | SecurityException e) {
+                    Log.w(TAG, "Monitoring service start deferred until app launch", e);
                 }
-            } catch (Exception e) {
-                Log.e(TAG, "Error starting FloodMonitorService from boot: " + e.getMessage());
             }
 
             // Ensure background weather WorkManager is scheduled

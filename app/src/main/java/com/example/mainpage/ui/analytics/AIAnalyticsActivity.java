@@ -3,6 +3,7 @@ package com.example.mainpage.ui.analytics;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.widget.Button;
@@ -79,8 +80,10 @@ public class AIAnalyticsActivity extends AppCompatActivity {
     private java.util.Map<String, DataSnapshot> historyByStation = java.util.Collections.emptyMap();
     private StationFeed.Reading liveReading;
     private String requestedAdviceStation;
-    private double requestedAdviceLevel = Double.NaN;
-    private double requestedAdvicePastLevel = Double.NaN;
+    private String requestedAdviceStatus;
+    private long requestedAdviceAt;
+    private String localRecommendation;
+    private static final long ADVICE_REFRESH_MS = 120_000L;
     private String contextualAdvice;
     private int adviceRequest;
 
@@ -242,6 +245,8 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         detachListeners();
         historyByStation = java.util.Collections.emptyMap();
         liveReading = null;
+        hasValidCurrentReading = false;
+        adviceRequest++;
         currentFeed = StationFeed.current(databaseRef, stationId, reading -> {
             if (isFinishing() || isDestroyed()) return;
             liveReading = reading;
@@ -337,10 +342,6 @@ public class AIAnalyticsActivity extends AppCompatActivity {
                 break;
             }
         }
-        if (level1HourAgo < 0 && historicalReadings.size() > 1) {
-            level1HourAgo = historicalReadings.get(0).levelCm;
-        }
-
         // Linear Regression over recent time window
         long analysisCutoff = now - (2 * 3600000L);
         List<ReadingPoint> recentPoints = new ArrayList<>();
@@ -349,11 +350,8 @@ public class AIAnalyticsActivity extends AppCompatActivity {
                 recentPoints.add(pt);
             }
         }
-        if (recentPoints.size() < 2 && historicalReadings.size() >= 2) {
-            recentPoints = historicalReadings.subList(Math.max(0, historicalReadings.size() - 10), historicalReadings.size());
-        }
-
         double slopePerMinute = 0.0;
+        boolean hasForecast = false;
         if (recentPoints.size() >= 2) {
             double sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
             long refTime = recentPoints.get(recentPoints.size() - 1).timestampMs;
@@ -371,6 +369,7 @@ public class AIAnalyticsActivity extends AppCompatActivity {
             int n = recentPoints.size();
             double denominator = (n * sumXX) - (sumX * sumX);
             if (Math.abs(denominator) > 1e-6) {
+                hasForecast = true;
                 slopePerMinute = ((n * sumXY) - (sumX * sumY)) / denominator;
                 if (slopePerMinute > 2.0) slopePerMinute = 2.0;
                 if (slopePerMinute < -2.0) slopePerMinute = -2.0;
@@ -380,7 +379,9 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         double ratePer10Mins = slopePerMinute * 10.0;
 
         String trendDirection;
-        if (ratePer10Mins > 0.5) {
+        if (!hasForecast) {
+            trendDirection = "N/A";
+        } else if (ratePer10Mins > 0.5) {
             trendDirection = FloodStatusHelper.TREND_RISING;
         } else if (ratePer10Mins < -0.5) {
             trendDirection = FloodStatusHelper.TREND_FALLING;
@@ -398,7 +399,9 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         }
         if (txtRateOfChangeVal != null) {
             String sign = ratePer10Mins > 0 ? "+" : "";
-            txtRateOfChangeVal.setText(String.format(Locale.getDefault(), "%s%.1f cm / 10m", sign, ratePer10Mins));
+            txtRateOfChangeVal.setText(hasForecast
+                    ? String.format(Locale.getDefault(), "%s%.1f cm / 10m", sign, ratePer10Mins)
+                    : "N/A");
         }
         if (txtTrendStatus != null) {
             txtTrendStatus.setText(trendDirection);
@@ -410,29 +413,11 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         double est20Min = Math.max(0.0, levelToDisplay + (slopePerMinute * 20.0));
         double est30Min = Math.max(0.0, levelToDisplay + (slopePerMinute * 30.0));
 
-        String risk10Min = FloodStatusHelper.getStatus(est10Min);
-        String risk20Min = FloodStatusHelper.getStatus(est20Min);
-        String risk30Min = FloodStatusHelper.getStatus(est30Min);
+        String risk10Min = showProjection(txtEst10MinVal, txtEst10MinRisk, est10Min, hasForecast);
+        String risk20Min = showProjection(txtEst20MinVal, txtEst20MinRisk, est20Min, hasForecast);
+        String risk30Min = showProjection(txtEst30MinVal, txtEst30MinRisk, est30Min, hasForecast);
 
-        String overallPredictedRisk = getHighestRisk(risk10Min, risk20Min, risk30Min);
-
-        if (txtEst10MinVal != null) txtEst10MinVal.setText(String.format(Locale.getDefault(), "%.1f cm", est10Min));
-        if (txtEst10MinRisk != null) {
-            txtEst10MinRisk.setText(risk10Min);
-            txtEst10MinRisk.setBackgroundResource(getBadgeDrawableRes(risk10Min));
-        }
-
-        if (txtEst20MinVal != null) txtEst20MinVal.setText(String.format(Locale.getDefault(), "%.1f cm", est20Min));
-        if (txtEst20MinRisk != null) {
-            txtEst20MinRisk.setText(risk20Min);
-            txtEst20MinRisk.setBackgroundResource(getBadgeDrawableRes(risk20Min));
-        }
-
-        if (txtEst30MinVal != null) txtEst30MinVal.setText(String.format(Locale.getDefault(), "%.1f cm", est30Min));
-        if (txtEst30MinRisk != null) {
-            txtEst30MinRisk.setText(risk30Min);
-            txtEst30MinRisk.setBackgroundResource(getBadgeDrawableRes(risk30Min));
-        }
+        String overallPredictedRisk = hasForecast ? getHighestRisk(risk10Min, risk20Min, risk30Min) : "N/A";
 
         if (txtPredictedRiskBadge != null) {
             txtPredictedRiskBadge.setText(String.format("PREDICTED: %s", overallPredictedRisk));
@@ -449,15 +434,17 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         }
 
         // 5. Generate Prediction Explanation Narrative
-        String explanationText = buildPredictionExplanation(levelToDisplay, currentRiskStatus, trendDirection, ratePer10Mins, slopePerMinute, est10Min, est20Min, est30Min);
+        String explanationText = hasForecast
+                ? buildPredictionExplanation(levelToDisplay, currentRiskStatus, trendDirection, ratePer10Mins, slopePerMinute, est10Min, est20Min, est30Min)
+                : "Forecast unavailable. At least two recent readings at different times are required.";
         if (txtPredictionExplanation != null) {
             txtPredictionExplanation.setText(explanationText);
         }
 
         // 6. Actionable Safety Recommendation (Gemini AI with Local Fallback)
-        String fallbackRec = buildSafetyRecommendation(currentRiskStatus, overallPredictedRisk, trendDirection);
+        localRecommendation = buildSafetyRecommendation(currentRiskStatus, overallPredictedRisk, trendDirection);
         if (txtRecommendation != null) {
-            txtRecommendation.setText(fallbackRec);
+            txtRecommendation.setText(localRecommendation);
         }
         if (imgRecommendationIcon != null) {
             imgRecommendationIcon.setColorFilter(currentStatusColor);
@@ -465,17 +452,18 @@ public class AIAnalyticsActivity extends AppCompatActivity {
 
         String sourceId = liveReading.stationId;
         double pastLevel = level1HourAgo;
+        long elapsed = SystemClock.elapsedRealtime();
         if (sourceId.equals(requestedAdviceStation)
-                && Double.compare(levelToDisplay, requestedAdviceLevel) == 0
-                && Double.compare(pastLevel, requestedAdvicePastLevel) == 0) {
+                && currentRiskStatus.equals(requestedAdviceStatus)
+                && elapsed - requestedAdviceAt < ADVICE_REFRESH_MS) {
             if (contextualAdvice != null && txtRecommendation != null) {
-                txtRecommendation.setText(contextualAdvice);
+                txtRecommendation.setText(localRecommendation + "\n\n" + contextualAdvice);
             }
             return;
         }
         requestedAdviceStation = sourceId;
-        requestedAdviceLevel = levelToDisplay;
-        requestedAdvicePastLevel = pastLevel;
+        requestedAdviceStatus = currentRiskStatus;
+        requestedAdviceAt = elapsed;
         contextualAdvice = null;
         int request = ++adviceRequest;
         if (aiHelper != null) {
@@ -492,7 +480,7 @@ public class AIAnalyticsActivity extends AppCompatActivity {
                                 String rec = json.optString("recommendation", "");
                                 if (!rec.isEmpty() && txtRecommendation != null) {
                                     contextualAdvice = "AI CONTEXTUAL ADVISORY: " + rec;
-                                    txtRecommendation.setText(contextualAdvice);
+                                    txtRecommendation.setText(localRecommendation + "\n\n" + contextualAdvice);
                                 }
                             }
                         } catch (org.json.JSONException ignored) {}
@@ -507,6 +495,17 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         }
     }
 
+    private String showProjection(TextView value, TextView badge, double estimate, boolean hasForecast) {
+        String risk = hasForecast ? FloodStatusHelper.getStatus(estimate) : "N/A";
+        if (value != null) {
+            value.setText(hasForecast ? String.format(Locale.getDefault(), "%.1f cm", estimate) : "N/A");
+        }
+        if (badge != null) {
+            badge.setText(risk);
+            badge.setBackgroundResource(getBadgeDrawableRes(risk));
+        }
+        return risk;
+    }
 
     private void showOfflineDataState() {
         showLoading(false);
@@ -642,9 +641,11 @@ public class AIAnalyticsActivity extends AppCompatActivity {
         if (FloodStatusHelper.isDangerOrCritical(currentStatus) || FloodStatusHelper.isDangerOrCritical(predictedStatus)) {
             return "DANGER WARNING: Water level is at or approaching danger levels (>70 cm). Residents in low-lying barangays should prepare for immediate evacuation. Keep emergency kits, flashlights, and communications ready.";
         } else if (FloodStatusHelper.STATUS_WARNING.equalsIgnoreCase(currentStatus) || FloodStatusHelper.STATUS_WARNING.equalsIgnoreCase(predictedStatus)) {
-            return "WARNING ADVISORY: Water level is elevated (50 cm – 70 cm) and trending " + trend.toLowerCase() + ". Stay alert, secure household items, and monitor official barangay and PAGASA weather announcements.";
+            String conditions = "N/A".equals(trend) ? "Water level is elevated."
+                    : "Water level is at or approaching warning levels. Trend: " + trend.toLowerCase(Locale.ROOT) + ".";
+            return "WARNING ADVISORY: " + conditions + " Stay alert, secure household items, and monitor official barangay and PAGASA weather announcements.";
         } else {
-            return "NORMAL CONDITIONS: Water level is within the safe range (<50 cm). No immediate flood hazard. Continue to stay informed via local weather updates.";
+            return "CURRENT READING: The station water level is within the safe range (50 cm or below). Continue to monitor local advisories.";
         }
     }
 

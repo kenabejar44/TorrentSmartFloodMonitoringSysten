@@ -9,7 +9,7 @@
         "$stationId": {
           "Current": {
             ".read": "auth != null",
-            ".write": "auth != null && (auth.token.admin == true || root.child('AuthorizedStations').child($stationId).child('uid').val() == auth.uid || auth.token.email == $stationId + '@station.local')",
+            ".write": "auth != null && (auth.token.admin == true || root.child('AuthorizedStations').child($stationId).child('uid').val() == auth.uid)",
             "WaterLevel": {
               ".validate": "newData.isNumber() && newData.val() >= -1.0 && newData.val() <= 2000.0"
             },
@@ -22,7 +22,7 @@
           },
           "History": {
             ".read": "auth != null",
-            ".write": "auth != null && (auth.token.admin == true || root.child('AuthorizedStations').child($stationId).child('uid').val() == auth.uid || auth.token.email == $stationId + '@station.local')",
+            ".write": "auth != null && (auth.token.admin == true || root.child('AuthorizedStations').child($stationId).child('uid').val() == auth.uid)",
             "$recordId": {
               ".validate": "newData.hasChildren(['WaterLevel', 'Status', 'Timestamp'])"
             }

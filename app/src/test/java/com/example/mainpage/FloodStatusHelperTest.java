@@ -6,6 +6,13 @@ import static org.junit.Assert.*;
 import com.example.mainpage.helpers.FloodStatusHelper;
 
 public class FloodStatusHelperTest {
+    @Test
+    public void testLegacyTimestampRequiresValidDateAndCompleteInput() {
+        assertTrue(FloodStatusHelper.parseTimestampToMillis("2024-02-29 12:30:00") > 0);
+        assertEquals(0L, FloodStatusHelper.parseTimestampToMillis("2024-02-30 12:30:00"));
+        assertEquals(0L, FloodStatusHelper.parseTimestampToMillis("2024-02-29 12:30:00 garbage"));
+    }
+
 
     @Test
     public void testGetStatus_Safe() {

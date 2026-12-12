@@ -22,6 +22,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.content.ContextCompat;
@@ -32,7 +34,10 @@ import com.example.mainpage.R;
 import com.example.mainpage.data.model.EvacuationCenter;
 import com.example.mainpage.helpers.SafeAreaHelper;
 import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.CurrentLocationRequest;
 import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
+import com.google.android.gms.tasks.CancellationTokenSource;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -79,6 +84,9 @@ public class EvacuationActivity extends AppCompatActivity {
     private Location userLocation = null;
     private boolean isSortNearest = false;
     private String currentSearchQuery = "";
+    private CancellationTokenSource locationRequest;
+    private final ActivityResultLauncher<String[]> locationPermission = registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(), result -> fetchUserLocationAndSort());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -135,7 +143,14 @@ public class EvacuationActivity extends AppCompatActivity {
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 isSortNearest = (position == 1);
                 if (isSortNearest && userLocation == null) {
-                    fetchUserLocationAndSort();
+                    if (hasLocationPermission()) {
+                        fetchUserLocationAndSort();
+                    } else {
+                        locationPermission.launch(new String[]{
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                        });
+                    }
                 } else {
                     filterAndSortCenters();
                 }
@@ -146,25 +161,50 @@ public class EvacuationActivity extends AppCompatActivity {
         });
     }
 
-    private void fetchUserLocationAndSort() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+    private boolean hasLocationPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
 
-            fusedLocationClient.getLastLocation().addOnSuccessListener(this, location -> {
-                if (location != null) {
-                    userLocation = location;
-                    calculateDistances();
-                } else {
-                    Log.w(TAG, "User location null. Unable to calculate GPS distances.");
-                }
-                filterAndSortCenters();
-            }).addOnFailureListener(e -> {
-                Log.e(TAG, "Failed to get location for evacuation sorting: " + e.getMessage());
-                filterAndSortCenters();
-            });
-        } else {
-            filterAndSortCenters();
+    private void fetchUserLocationAndSort() {
+        filterAndSortCenters();
+        if (!hasLocationPermission()) {
+            showLocationUnavailable();
+            return;
         }
+        if (locationRequest != null) return;
+        boolean precise = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        CurrentLocationRequest request = new CurrentLocationRequest.Builder()
+                .setPriority(precise ? Priority.PRIORITY_HIGH_ACCURACY : Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+                .setMaxUpdateAgeMillis(30_000)
+                .setDurationMillis(12_000)
+                .build();
+        locationRequest = new CancellationTokenSource();
+        fusedLocationClient.getCurrentLocation(request, locationRequest.getToken())
+                .addOnCompleteListener(task -> {
+                    locationRequest = null;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (task.isSuccessful() && task.getResult() != null) {
+                        userLocation = task.getResult();
+                        calculateDistances();
+                        filterAndSortCenters();
+                    } else {
+                        showLocationUnavailable();
+                    }
+                });
+    }
+
+    private void showLocationUnavailable() {
+        if (isSortNearest) {
+            Toast.makeText(this, "Location unavailable. Showing centers by barangay.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (locationRequest != null) locationRequest.cancel();
+        super.onDestroy();
     }
 
     private void calculateDistances() {
