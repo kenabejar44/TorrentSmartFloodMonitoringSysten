@@ -1,230 +1,96 @@
-# Torrent - Flood Monitoring & AI Analytics System
+# Torrent | Smart Flood Monitoring and Early Warning Prototype
 
-A comprehensive, real-time Flood Monitoring and Disaster Preparedness Android application integrated with Arduino ultrasonic sensors, ESP8266 Wi-Fi hardware stations, Firebase Realtime Database, OpenWeatherMap, DOST-PAGASA RSS advisories, and Google Gemini AI.
+Torrent is a PLMun BS Information Technology capstone prototype for flood awareness and preparedness in Muntinlupa City. It combines an ultrasonic water-level station, Firebase Realtime Database, and a native Android app. The checked-in station firmware publishes to **Putatan (`ST001`)**. The app offers nine configured barangay entries and an **All Locations** view. Physical coverage depends on which stations are installed and reporting.
 
----
-
-## 1. Project Overview
-
-Torrent provides real-time water-level tracking, threshold-based emergency notifications, mathematical trend forecasting, and contextual safety advisories across 9 barangays in Muntinlupa City (and a citywide aggregate view). It empowers residents and local disaster managers with instant situational awareness, GPS-sorted shelter locations, and reliable offline operations.
-
----
-
-## 2. Main Application Features
-
-- **Live Water Level Dashboard**: Displays current water levels (cm), status badge, percentage gauge, trend direction, and data freshness.
-- **Consistent Flood Classification**: Classifies water levels strictly using standard thresholds:
-  - **SAFE**: $\le 50.0$ cm (Green)
-  - **WARNING**: $50.1 - 70.0$ cm (Orange)
-  - **DANGER**: $> 70.0$ cm (Red)
-- **Offline Station Resilience**: When switching to an offline station (e.g. sensor disconnected or `NO DATA`), visual gauges reset to neutral gray, active sound/vibration alerts stop, and AI Safety Advisor displays explicit `NO DATA` states instead of false `SAFE` claims.
-- **All Locations Citywide Aggregation**: Citywide view (`MUN_ALL`) aggregates readings across all 9 monitoring stations, highlighting the maximum active water level and city condition.
-- **Hybrid AI Analytics Architecture**:
-  - **Mathematical Forecasting**: Least-squares linear regression model calculates rate of water-level change (cm/10m) and estimates future water levels (+10m, +20m, +30m).
-  - **Contextual AI Safety Advisor**: Integrates Google Gemini Developer API (via Firebase AI SDK) to deliver natural language safety advisories, with deterministic local rule fallbacks when offline.
-- **Historical Logs & Trend Graph**: Custom `WaterLevelChartView` rendering interactive historical graphs with non-clipped threshold markers (`SAFE 50cm`, `DANGER 70cm`) and time range filters (6h, 12h, 24h, All). Filters out corrupt or invalid readings (`NaN`, `Unknown Time`).
-- **GPS-Based Evacuation Centers**: Sorts shelters by user proximity using Android `FusedLocationProviderClient`. Stores shelter names, barangays, addresses, and landmarks locally for offline access during network outages.
-- **Clickable Emergency Hotlines**: Interactive hotline list with direct `ACTION_DIAL` triggers for PAGASA, NDRRMC, Red Cross, 911, and Muntinlupa Emergency Command Center.
-- **Official DOST-PAGASA Bulletins**: Embedded secure RSS parser and WebView for official weather/flood advisories.
-- **Emergency Alert System**: Foreground service triggering alarm whistle sound, vibration patterns, and device flashlight pulses during DANGER transitions with DND bypass support.
-
----
-
-## 3. Technology Stack & Dependencies
-
-- **Platform**: Android SDK 36 to compile, target SDK 35, minimum SDK 24, JDK 21 for Gradle, Java 11 source level
-- **Database & Backend**: Firebase Realtime Database, Firebase App Check, Firebase Cloud Messaging (FCM), Firebase Auth
-- **AI Engine**: Google Gemini API via `com.google.firebase:firebase-ai` (Free Tier)
-- **Hardware/IoT**: Arduino Uno R3 (HC-SR04 Ultrasonic Sensor), ESP8266 ESP-12E NodeMCU
-- **HTTP/Networking**: Retrofit 2, Gson Converter
-- **Background Processing**: Android Foreground Service, WorkManager, BroadcastReceivers
-- **Location & Maps**: Google Play Services Location (`FusedLocationProviderClient`)
-
----
-
-## 4. Application Architecture & Package Structure
-
-Refactored into a clean, modular architecture:
+## How it works
 
 ```text
-com.example.mainpage/
-│
-├── MainApplication.java                 # Global App Initialization (Firebase, App Check, WorkManager)
-│
-├── data/
-│   └── model/
-│       ├── EvacuationCenter.java        # Shelter data model with GPS distance calculations
-│       └── HistoryRecord.java           # Historical log model with validation logic
-│
-├── services/
-│   ├── FloodMonitorService.java         # Foreground Service for background water monitoring & alerts
-│   ├── MyFirebaseMessagingService.java  # FCM Push Notification Service
-│   ├── WeatherMonitoringWorker.java     # WorkManager job for periodic weather checks
-│   └── BootReceiver.java                # System boot & update receiver
-│
-├── helpers/
-│   ├── FloodStatusHelper.java           # Threshold rules, status parsing, SharedPreferences
-│   ├── FirebaseAIHelper.java            # Gemini LLM integration & prompt engineering
-│   ├── FlashlightHelper.java            # Device torch strobe alert controller
-│   ├── NotificationDeduplicator.java    # Thread-safe alert deduplication
-│   ├── PagasaWeatherHelper.java         # DOST-PAGASA RSS parser & advisory notifications
-│   ├── SafeAreaHelper.java              # Edge-to-Edge window insets & system bar padding
-│   └── WeatherHelper.java               # OpenWeatherMap heat index & weather evaluation
-│
-├── ui/
-│   ├── dashboard/
-│   │   └── MainActivity.java            # Dashboard UI (Live readings, wave animation, drawer)
-│   ├── analytics/
-│   │   └── AIAnalyticsActivity.java     # Mathematical Forecasting & Gemini AI Advisories
-│   ├── history/
-│   │   └── HistoryActivity.java         # Historical record lists & time range filters
-│   ├── evacuation/
-│   │   └── EvacuationActivity.java      # GPS-sorted shelters & Google Maps navigation
-│   ├── hotlines/
-│   │   └── HotlinesActivity.java        # Clickable Emergency Hotlines dialer
-│   ├── news/
-│   │   └── FloodNewsActivity.java       # Official PAGASA news WebView
-│   ├── precaution/
-│   │   └── PrecautionActivity.java      # Safety precautions guide
-│   ├── splash/
-│   │   └── SplashActivity.java          # App startup branding
-│   └── views/
-│       └── WaterLevelChartView.java     # Custom graph view for trend analysis
+HC-SR04 ultrasonic sensor
+    ↓ distance to water surface
+Arduino Uno R3 → LCD, LEDs, and DANGER buzzer
+    ↓ 9600-baud serial: waterLevel,status
+ESP8266 ESP-12E NodeMCU
+    ↓ Wi-Fi and authenticated Firebase writes
+Firebase Realtime Database → Torrent Android dashboard, history, and analytics
 ```
 
----
+The Uno samples approximately every two seconds and subtracts the measured distance from a configured **200 cm reference** to estimate water level. The powered station can operate its local indicators without internet. The ESP8266 writes the latest valid or explicitly unavailable state to `Current`. It saves valid `History` snapshots about every ten minutes or on a detected transition into DANGER, subject to successful database writes.
 
-## 5. Firebase Realtime Database Structure
+| Water level | Status |
+| --- | --- |
+| At or below 50 cm | **SAFE** |
+| Above 50 cm through 70 cm | **WARNING** |
+| Above 70 cm | **DANGER** |
+| Missing, invalid, or at least 60 seconds old | **NO DATA** in the app |
 
-The Android app and ESP8266 target `finalfirebase-45c72`. Android reads individual station leaves with Firebase Anonymous Auth. The ESP8266 signs in with its dedicated email/password account. The station registry lives at the database root.
+A level is measured at the configured sensor location. The prototype does not directly measure rainfall, water flow, or drainage conditions. [Arduino sketch](Arduino/FloodSensor/ArduinoUno1/ArduinoUno1.ino) · [ESP8266 sketch](ESP8266/FirebaseCommunication/esp12e/esp12e.ino) · [Threshold and freshness logic](app/src/main/java/com/example/mainpage/helpers/FloodStatusHelper.java)
 
-```json
-{
-  "AuthorizedStations": {
-    "ST001": { "uid": "<UID of the ST001 Firebase Authentication user>" }
-  },
-  "FloodMonitoringSystem": {
-    "Stations": {
-      "ST001": {
-        "Current": {
-          "WaterLevel": 45.2,
-          "Status": "SAFE",
-          "Timestamp": 1711200000000
-        },
-        "History": {
-          "-Nxxx": {
-            "WaterLevel": 45.2,
-            "Status": "SAFE",
-            "Timestamp": 1711200000000
-          }
-        }
-      },
-      "ST002": { ... },
-      "ST003": { ... }
-    }
-  }
-}
+## Android features
+
+- **Dashboard and station selection.** View the current level, timestamp and status. All Locations displays the highest fresh level and names its source. If there are no fresh readings, the app displays NO DATA. [Station feed](app/src/main/java/com/example/mainpage/data/StationFeed.java)
+- **Station history and FloodTrendAI.** Browse historical readings and trends. Linear regression estimates levels 10, 20, and 30 minutes ahead when enough recent readings have distinct timestamps. In All Locations, projections use the displayed station's own history. Gemini through Firebase AI Logic can supplement local preparedness guidance. [Flood Analytics](app/src/main/java/com/example/mainpage/ui/analytics/AIAnalyticsActivity.java)
+- **Weather and advisories.** OpenWeatherMap provides weather data when configured. The app opens PAGASA's official HTTPS flood and weather pages and offers Retry and Open in Browser if an embedded page fails. PAGASA advisory polling is a separate integration. [PAGASA screen](app/src/main/java/com/example/mainpage/ui/news/FloodNewsActivity.java)
+- **Evacuation and preparedness.** The app bundles a shelter directory, precautions, and emergency hotlines. Location access enables proximity sorting by straight-line distance. Directions open in an external maps app. Hotline buttons open the dialer. Confirm available shelters and routes through the local authority. [Evacuation directory](app/src/main/java/com/example/mainpage/ui/evacuation/EvacuationActivity.java) · [Emergency hotlines](app/src/main/java/com/example/mainpage/ui/hotlines/HotlinesActivity.java)
+
+### Phone alerts
+
+The running Android monitoring service evaluates fresh station readings and can post threshold notifications. DANGER can trigger sound, vibration, and flashlight alerts where the device supports them and permissions allow. Android 15 limits the background runtime of the `dataSync` service. Open the app after reboot to resume local monitoring on Android 15 or later.
+
+The app subscribes to Firebase Cloud Messaging topics and receives messages from a configured sender. Automatic push alerts on a database state change require a trusted publisher, which is outside this repository. Verify physical-device delivery with the app backgrounded and the phone locked before relying on it. [Monitoring service](app/src/main/java/com/example/mainpage/services/FloodMonitorService.java) · [FCM receiver](app/src/main/java/com/example/mainpage/services/MyFirebaseMessagingService.java) · [Android 15 service limits](https://developer.android.com/about/versions/15/behavior-changes-15#fgs-data-sync)
+
+## Set up the Android app
+
+1. Clone the repository and open it in Android Studio. The app uses Java and XML, JDK 21 for Gradle, compile SDK 36, target SDK 35, and minimum SDK 24.
+2. Confirm that `app/google-services.json` matches the Firebase project for the build. Configure Firebase Authentication and App Check for the intended environment.
+3. For OpenWeatherMap, create the ignored `secrets.properties` in the project root with `WEATHER_API_KEY=YOUR_OPENWEATHERMAP_API_KEY`. The value is compiled into the APK, so use a key intended for client distribution.
+4. Build and test from the project root.
+
+```powershell
+.\gradlew.bat assembleDebug testDebugUnitTest lintRelease
+.\gradlew.bat connectedDebugAndroidTest
 ```
 
----
+The connected test task requires a running emulator or attached Android device. On macOS or Linux, use `./gradlew` in place of `.\gradlew.bat`. The debug APK is generated under `app/build/outputs/apk/debug/`. To produce release artifacts, use `assembleRelease bundleRelease` and sign them with the authorized release or upload key as appropriate. A build in the repository does not establish release readiness. [Android build configuration](app/build.gradle.kts)
 
-## 6. Flood-Level Thresholds & Classification Rules
+## Set up the prototype station
 
-All screens derive status strictly via `FloodStatusHelper.getStatus(double waterLevelCm)`:
-
-| Water Level Range | Classification | Visual Color | Action Required |
-|---|---|---|---|
-| $\le 50.0$ cm | **SAFE** | Green (`#2ECC71`) | Normal monitoring |
-| $50.1 - 70.0$ cm | **WARNING** | Orange (`#F39C12`) | Prepare emergency kits, stay alert |
-| $> 70.0$ cm | **DANGER** | Red (`#E74C3C`) | Evacuate low-lying areas immediately |
-| Missing / Invalid | **NO DATA** | Gray (`#808080`) | Station offline / sensor disconnected |
-| Timestamp at least 60 seconds old | **NO DATA** | Gray (`#808080`) | Outdated live reading |
-
----
-
-## 7. Hybrid AI Analytics Architecture
-
-```text
-[ Sensor / Database Stream ]
-          │
-          ├──► Linear Regression Model ──► Mathematical Projections (+10m, +20m, +30m)
-          │
-          └──► Gemini AI SDK (Firebase) ──► Contextual Natural Language Safety Advisory
-                      │ (If Offline)
-                      └──► Local Rule Fallback Engine (SmartAI)
-```
-
-- **Deterministic Flood Forecasting**: Uses least-squares linear regression slope calculations ($m$ in cm/min) over recent time-series data to predict water levels for the next 10, 20, and 30 minutes.
-- **Contextual AI Safety Advisories**: Formulates structured prompts combining live weather metrics, heat index, and water levels, sending them to Google Gemini via the Firebase AI Logic SDK. If offline, the app seamlessly switches to local rule-based safety advisories.
-
----
-
-## 8. Setup & Installation Instructions
-
-1. **Clone Repository**:
-   ```bash
-   git clone <repository-url>
-   ```
-2. **Open in Android Studio**: Open the project folder in Android Studio Ladybug (or newer).
-3. **Configure `secrets.properties`**: Create a `secrets.properties` file in the project root:
-   ```properties
-   WEATHER_API_KEY=YOUR_OPENWEATHERMAP_API_KEY
-   ```
-4. **Firebase Configuration**: Ensure `google-services.json` is present in the `app/` directory.
-
-### Station firmware
-
-Build the Uno sketch for Arduino Uno with `LiquidCrystal_I2C`. Build the ESP8266 sketch for the actual board with the ESP8266 Arduino core and `Firebase_ESP_Client`. Create or update the ignored file `ESP8266/FirebaseCommunication/esp12e/station_secrets.h` locally:
+1. Build `ArduinoUno1.ino` for Arduino Uno with the `LiquidCrystal_I2C` library. Build `esp12e.ino` with the ESP8266 Arduino core and `Firebase_ESP_Client`.
+2. Confirm the installed sensor reference height and the pin assignments against the Uno sketch. Use a common ground and suitable level shifting from Uno TX to the ESP8266 RX.
+3. Create the ignored `ESP8266/FirebaseCommunication/esp12e/station_secrets.h` next to the ESP8266 sketch. Keep actual values in the local file.
 
 ```cpp
-#define WIFI_SSID "..."
-#define WIFI_PASSWORD "..."
-#define STATION_PASSWORD "..."
-#define FIREBASE_API_KEY "..."
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define STATION_PASSWORD "YOUR_STATION_PASSWORD"
+#define FIREBASE_API_KEY "YOUR_FIREBASE_API_KEY"
 ```
 
-Use the API key for `finalfirebase-45c72` and the password for the existing `ST001@station.local` account. Enable the Email/Password and Anonymous Firebase Auth providers for their respective clients. Confirm that `/AuthorizedStations/ST001/uid` matches the Firebase Auth UID exactly. `ST001` is the Putatan station.
+4. Match the firmware database URL and API key to the intended Firebase project. Enable Email/Password sign-in for the station account and Anonymous sign-in for app readers. Map the station account's Firebase Authentication UID to its station registry entry.
+5. On an isolated bench or emulator database, confirm that the Uno sends frames at 9600 baud, the ESP8266 connects, `Current/Timestamp` advances, and valid `History` snapshots are written. Use an isolated database for simulated levels.
 
-The checked-in rules are a candidate update that requires the mapped UID for each station writer, with the existing admin exception. Before deployment, verify mappings for every active writer, back up live rules and affected paths, and test equivalent allow and deny cases in the emulator. Firebase App Check enforcement is separate from Firebase Authentication. The ESP8266 sketch has no App Check token integration.
+## Firebase data and rules
 
----
+```text
+AuthorizedStations/ST001/uid
+FloodMonitoringSystem/Stations/ST001/Current
+FloodMonitoringSystem/Stations/ST001/History/{recordId}
+```
 
-## 9. GPS & Location Permission Requirements
+A station reading carries `WaterLevel` in centimeters, `Status`, and a Firebase server `Timestamp`. The checked-in rules allow authenticated reads of the per-station `Current` and `History` paths. Writes require the registered station UID or an admin claim. The rules in Git describe the candidate configuration. Back up the deployed rules and affected data, verify every writer mapping, and run emulator rule tests before deploying changes. App Check enforcement is configured separately. The checked-in ESP8266 client has no App Check token integration. [Firebase rules](database.rules.json)
 
-The application requires location permissions to automatically detect the user's barangay and calculate distance to evacuation centers:
-- `ACCESS_FINE_LOCATION`: Precise GPS coordinates for nearest shelter sorting.
-- `ACCESS_COARSE_LOCATION`: Approximate network location.
-- `POST_NOTIFICATIONS`: Android 13+ permission for emergency alerts.
-- `ACCESS_NOTIFICATION_POLICY`: Optional access to play critical alerts during Do Not Disturb mode.
+## Verification and capstone evaluation
 
----
+The Torrent 1.1 project build, release lint, and **21 host unit tests** passed. An emulator smoke test opened the dashboard, and the PAGASA flood and weather screens rendered on the emulator after the HTTPS fix. A read-only Firebase check retrieved a stored `ST001` record. A previous ESP8266 revision compiled with the local configuration header. These checks cover different parts of the prototype.
 
-## 10. How to Build and Run
+Physical measurement accuracy, end-to-end alert latency, locked-phone remote push delivery, and wider field coverage require physical test records. The capstone evaluation plan draws on ISO/IEC 25019:2023 for quality in use and ISO/IEC 25010:2023 for product quality. Evaluation targets and planned participant feedback should be reported separately from observed results. [Quality-in-use model](https://www.iso.org/standard/78177.html) · [Product quality model](https://www.iso.org/standard/78176.html)
 
-- **Build Debug APK**:
-  ```bash
-  ./gradlew assembleDebug
-  ```
-- **Run Unit Tests**:
-  ```bash
-  ./gradlew testDebugUnitTest
-  ```
+### Troubleshooting
 
----
+| Symptom | Check |
+| --- | --- |
+| The app shows NO DATA | Confirm the selected station's `Current` timestamp is advancing, a sensor frame reaches the ESP8266, and the station Auth UID matches its registry entry. Check the Wi-Fi and Firebase errors on the serial monitor. |
+| No notification arrives | Check Android notification permission and channel settings. Confirm the live monitoring service is running for local alerts, or confirm the trusted sender and delivery logs for FCM. |
+| A PAGASA page fails to load | Use Retry or Open PAGASA in Browser. If the browser also reports a certificate error, check the device date and network. |
+| Shelter distances are unavailable | Confirm location access and a usable location fix. The barangay directory remains available without distance sorting. |
 
-## 11. Known Limitations & Offline Functionality
-
-- **Offline Functionality**: Evacuation centers, landmarks, local safety rules, emergency hotlines, and rule-based advisories work without internet connection.
-- **Google Maps Navigation**: Requires active mobile data or pre-downloaded offline Google Maps data to compute turn-by-turn driving directions.
-- **Gemini AI**: Requires active internet connectivity; automatically falls back to local rule-based analysis when offline.
-- **Forecast availability**: Analytics needs at least two recent readings with distinct timestamps. The live classification and local guidance remain available with a single fresh reading.
-- **Background alerts**: On Android 15 or later, open the app after reboot to start the live monitoring service. Android limits the `dataSync` service to six background hours per 24-hour window. FCM background delivery requires a configured sender.
-- **Shelter data**: The bundled directory remains available offline. Confirm shelter activation, addresses, and access routes with Muntinlupa DDRM.
-
----
-
-## 12. Troubleshooting
-
-- **No Water Level Data Shown**: Check the ESP8266 serial log for configuration, Wi-Fi, Firebase readiness, and write errors. Confirm a real sensor frame reaches the ESP8266 at 9600 baud, the Auth UID matches the root registry entry, and `/FloodMonitoringSystem/Stations/ST001/Current/Timestamp` advances. Check RTDB App Check enforcement and API key restrictions if authentication succeeds and writes fail.
-- **Location Permission Denied**: The app will default to listing shelters grouped by Barangay without distance metrics.
-- **DND Sound Alerts Blocked**: Grant "Notification Policy Access" in Android Settings -> Special App Access -> Do Not Disturb Access.
+See [System architecture](ARCHITECTURE.md) and the [Development report](CODEX_DEVELOPMENT_REPORT.md) for implementation and audit details.
